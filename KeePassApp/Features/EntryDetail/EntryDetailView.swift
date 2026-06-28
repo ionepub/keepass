@@ -7,8 +7,7 @@ struct EntryDetailView: View {
     @State private var copiedField: String?
 
     var body: some View {
-        NavigationStack {
-            List {
+        List {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(entry.title)
@@ -103,6 +102,9 @@ struct EntryDetailView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .navigationTitle("账号详情")
+            #if os(macOS)
+            .frame(minWidth: 400, minHeight: 500)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") {
@@ -132,7 +134,6 @@ struct EntryDetailView: View {
                         .transition(.opacity)
                 }
             }
-        }
     }
 }
 
