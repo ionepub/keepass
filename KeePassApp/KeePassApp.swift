@@ -1,17 +1,13 @@
-//
-//  KeePassAppApp.swift
-//  KeePassApp
-//
-//  Created by 蓝兆龙 on 2026/6/28.
-//
-
 import SwiftUI
 
 @main
 struct KeePassAppApp: App {
+    @StateObject private var appState = AppState()
+
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .environmentObject(appState)
         }
     }
 }

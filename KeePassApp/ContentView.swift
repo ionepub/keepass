@@ -1,24 +1,25 @@
-//
-//  ContentView.swift
-//  KeePassApp
-//
-//  Created by 蓝兆龙 on 2026/6/28.
-//
-
 import SwiftUI
 
 struct ContentView: View {
+    @EnvironmentObject var appState: AppState
+
     var body: some View {
-        VStack {
-            Image(systemName: "globe")
-                .imageScale(.large)
-                .foregroundStyle(.tint)
-            Text("Hello, world!")
+        NavigationSplitView {
+            SidebarView()
+                .navigationSplitViewColumnWidth(min: 200, ideal: 250)
+        } detail: {
+            if appState.isLocked {
+                LockView()
+            } else {
+                EntryListView(filter: .all)
+            }
         }
-        .padding()
     }
 }
 
-#Preview {
-    ContentView()
+struct ContentView_Previews: PreviewProvider {
+    static var previews: some View {
+        ContentView()
+            .environmentObject(AppState())
+    }
 }
