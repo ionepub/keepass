@@ -12,7 +12,15 @@ enum DatabaseBookmark {
     private static let resolutionOptions: URL.BookmarkResolutionOptions = []
     #endif
 
+    /// Persist a bookmark for `url` and return a resolved URL that already has
+    /// security-scoped access started (caller balances with `stopAccessing` on lock).
+    /// The caller does NOT need to have started access on `url` beforehand.
     static func persistBookmark(for url: URL) -> URL? {
+        // Ensure access is started on the incoming URL before we can create bookmark data.
+        let startedOnInput = url.startAccessingSecurityScopedResource()
+        defer {
+            if startedOnInput { url.stopAccessingSecurityScopedResource() }
+        }
         do {
             let bookmarkData = try url.bookmarkData(
                 options: creationOptions,
@@ -23,54 +31,58 @@ enum DatabaseBookmark {
             UserDefaults.standard.set(url.lastPathComponent, forKey: nameKey)
 
             var isStale = false
-            let resolvedURL = try URL(
+            let resolved = try URL(
                 resolvingBookmarkData: bookmarkData,
                 options: resolutionOptions,
                 relativeTo: nil,
                 bookmarkDataIsStale: &isStale
             )
-            #if os(macOS)
-            _ = resolvedURL.startAccessingSecurityScopedResource()
-            #endif
-            return resolvedURL
+            guard resolved.startAccessingSecurityScopedResource() else {
+                print("[DatabaseBookmark] startAccessing returned false for \(resolved.path)")
+                return nil
+            }
+            return resolved
         } catch {
-            print("[DatabaseBookmark] Failed to persist bookmark: \(error)")
+            print("[DatabaseBookmark] persist failed: \(error)")
             return nil
         }
     }
 
+    /// Returns a resolved URL with security-scoped access already started.
     static func restoreBookmark() -> (url: URL, name: String)? {
-        guard let bookmarkData = UserDefaults.standard.data(forKey: bookmarkKey),
+        guard let data = UserDefaults.standard.data(forKey: bookmarkKey),
               let name = UserDefaults.standard.string(forKey: nameKey) else {
             return nil
         }
-
         do {
-            var isStale = false
-            let url = try URL(
-                resolvingBookmarkData: bookmarkData,
+            var stale = false
+            let resolved = try URL(
+                resolvingBookmarkData: data,
                 options: resolutionOptions,
                 relativeTo: nil,
-                bookmarkDataIsStale: &isStale
+                bookmarkDataIsStale: &stale
             )
-
-            if isStale {
-                _ = persistBookmark(for: url)
+            if stale {
+                // persistBookmark re-creates the bookmark and returns a fresh URL
+                // with access already started; it also balances the input URL access.
+                if let refreshed = persistBookmark(for: resolved) {
+                    return (refreshed, name)
+                }
             }
-
-            #if os(macOS)
-            guard url.startAccessingSecurityScopedResource() else {
-                print("[DatabaseBookmark] Failed to start accessing security scoped resource")
+            guard resolved.startAccessingSecurityScopedResource() else {
+                print("[DatabaseBookmark] startAccessing failed for \(resolved.path)")
                 return nil
             }
-            #endif
-
-            return (url, name)
+            return (resolved, name)
         } catch {
-            print("[DatabaseBookmark] Failed to restore bookmark: \(error)")
+            print("[DatabaseBookmark] restore failed: \(error)")
             clearBookmark()
             return nil
         }
+    }
+
+    static func stopAccessing(_ url: URL) {
+        url.stopAccessingSecurityScopedResource()
     }
 
     static func clearBookmark() {

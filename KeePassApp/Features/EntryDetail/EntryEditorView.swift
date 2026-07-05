@@ -51,12 +51,15 @@ struct EntryEditorView: View {
                                 .frame(width: 56, alignment: .trailing)
                             TextField("", text: $title)
                                 .textFieldStyle(.roundedBorder)
+                            // Reserve space for the 3 password buttons so all fields align left
+                            Color.clear.frame(width: 3*28 + 2*2, height: 1)
                         }
                         HStack(alignment: .center, spacing: 12) {
                             Text("用户名")
                                 .frame(width: 56, alignment: .trailing)
                             TextField("", text: $username)
                                 .textFieldStyle(.roundedBorder)
+                            Color.clear.frame(width: 3*28 + 2*2, height: 1)
                         }
                         HStack(alignment: .center, spacing: 12) {
                             Text("密码")
@@ -68,10 +71,10 @@ struct EntryEditorView: View {
                                 .frame(width: 56, alignment: .trailing)
                             TextField("", text: $url)
                                 .textFieldStyle(.roundedBorder)
+                            Color.clear.frame(width: 3*28 + 2*2, height: 1)
                         }
                     }
                     .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 Section("标签") {
@@ -131,7 +134,10 @@ struct EntryEditorView: View {
                 }
             }
             .sheet(isPresented: $showingPasswordGenerator) {
-                PasswordGeneratorView(password: $password)
+                PasswordGeneratorContent(
+                    password: $password,
+                    onDone: { showingPasswordGenerator = false }
+                )
             }
         }
         #if os(macOS)
@@ -145,7 +151,7 @@ struct EntryEditorView: View {
 
     @ViewBuilder
     private var passwordField: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .center, spacing: 6) {
             Group {
                 if showingPassword {
                     TextField("", text: $password)
@@ -159,18 +165,21 @@ struct EntryEditorView: View {
             HStack(spacing: 2) {
                 Button(action: { showingPassword.toggle() }) {
                     Image(systemName: showingPassword ? "eye.slash" : "eye")
+                        .frame(width: 28, height: 24)
                 }
                 .buttonStyle(.plain)
                 .help(showingPassword ? "隐藏密码" : "显示密码")
 
                 Button(action: { password = PasswordGenerator().generate() }) {
                     Image(systemName: "wand.and.stars")
+                        .frame(width: 28, height: 24)
                 }
                 .buttonStyle(.plain)
                 .help("生成随机密码")
 
                 Button(action: { showingPasswordGenerator = true }) {
                     Image(systemName: "slider.horizontal.3")
+                        .frame(width: 28, height: 24)
                 }
                 .buttonStyle(.plain)
                 .help("密码生成器选项")
@@ -273,9 +282,9 @@ struct TagPickerView: View {
     }
 }
 
-struct PasswordGeneratorView: View {
+struct PasswordGeneratorContent: View {
     @Binding var password: String
-    @Environment(\.dismiss) private var dismiss
+    let onDone: () -> Void
     @State private var length = 16
     @State private var includeUppercase = true
     @State private var includeLowercase = true
@@ -308,12 +317,12 @@ struct PasswordGeneratorView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") { onDone() }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("使用") {
                         password = generated
-                        dismiss()
+                        onDone()
                     }
                     .disabled(generated.isEmpty)
                 }

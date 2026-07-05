@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct LockView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var autoLockService: AutoLockService
     @State private var password = ""
     @State private var confirmPassword = ""
     @State private var showingFilePicker = false
@@ -50,7 +51,7 @@ struct LockView: View {
         ) { result in
             errorMessage = ""
             if case .success(let url) = result {
-                loadDatabase(from: url)
+                loadDatabase(from: url, persistBookmark: true)
             }
         }
         .fileExporter(
@@ -64,13 +65,18 @@ struct LockView: View {
             switch result {
             case .success(let url):
                 print("[LockView] saved to: \(url.path)")
+                let resolvedURL: URL
                 if let bookmarked = DatabaseBookmark.persistBookmark(for: url) {
                     lastBookmarkedURL = bookmarked
                     lastBookmarkedName = url.lastPathComponent
+                    resolvedURL = bookmarked
+                } else {
+                    resolvedURL = url
                 }
-                appState.databaseFileURL = url
+                appState.databaseFileURL = resolvedURL
                 appState.masterPassword = password
                 appState.isLocked = false
+                autoLockService.updateActivity()
                 password = ""
                 confirmPassword = ""
             case .failure(let error):
@@ -216,7 +222,8 @@ struct LockView: View {
 
     private func unlockWithSavedURL() {
         guard let url = lastBookmarkedURL, !password.isEmpty else { return }
-        loadDatabase(from: url)
+        // URL already has security-scoped access started from restoreBookmark().
+        loadDatabase(from: url, persistBookmark: false)
     }
 
     private func createNewDatabase() {
@@ -263,7 +270,7 @@ struct LockView: View {
         }
     }
 
-    private func loadDatabase(from url: URL) {
+    private func loadDatabase(from url: URL, persistBookmark shouldPersist: Bool) {
         guard !password.isEmpty else {
             errorMessage = "请输入密码"
             return
@@ -272,21 +279,44 @@ struct LockView: View {
         let pass = password
         errorMessage = ""
 
+        // Ensure security-scoped access is started BEFORE reading the file.
+        // - For unlock-with-saved-URL: access was already started by restoreBookmark().
+        // - For fileImporter-picked URL: persist a fresh bookmark (which also calls
+        //   startAccessing on the resolved URL) so access survives app restarts.
+        let resolvedURL: URL
+        let resolvedName: String
+        if shouldPersist {
+            if let bookmarked = DatabaseBookmark.persistBookmark(for: url) {
+                resolvedURL = bookmarked
+            } else if url.startAccessingSecurityScopedResource() {
+                resolvedURL = url
+            } else {
+                resolvedURL = url
+            }
+            resolvedName = url.lastPathComponent
+        } else {
+            resolvedURL = url
+            resolvedName = lastBookmarkedName ?? url.lastPathComponent
+        }
+
         Task {
             do {
-                let db = try await KDBXManager.shared.loadDatabase(from: url, password: pass)
-                if let bookmarked = DatabaseBookmark.persistBookmark(for: url) {
-                    lastBookmarkedURL = bookmarked
-                    lastBookmarkedName = url.lastPathComponent
-                }
+                let db = try await KDBXManager.shared.loadDatabase(from: resolvedURL, password: pass)
+                lastBookmarkedURL = resolvedURL
+                lastBookmarkedName = resolvedName
                 await MainActor.run {
                     appState.masterPassword = pass
                     appState.database = db
-                    appState.databaseFileURL = url
+                    appState.databaseFileURL = resolvedURL
                     appState.isLocked = false
+                    autoLockService.updateActivity()
                     password = ""
                 }
             } catch {
+                // If we started access for this attempt, balance it on failure.
+                if shouldPersist {
+                    DatabaseBookmark.stopAccessing(resolvedURL)
+                }
                 await MainActor.run {
                     errorMessage = "加载失败: \(error.localizedDescription)"
                 }
@@ -298,4 +328,5 @@ struct LockView: View {
 #Preview {
     LockView()
         .environmentObject(AppState())
+        .environmentObject(AutoLockService.shared)
 }

@@ -24,8 +24,8 @@ class AppState: ObservableObject {
         $database
             .debounce(for: .seconds(2), scheduler: DispatchQueue.main)
             .sink { [weak self] db in
-                guard let self = self, let db = db, let url = self.databaseFileURL, let password = self.masterPassword else {
-                    print("[AppState] Auto-save skipped: missing db/url/password")
+                guard let self = self else { return }
+                guard !self.isLocked, let db = db, let url = self.databaseFileURL, let password = self.masterPassword else {
                     return
                 }
                 print("[AppState] Auto-saving database to \(url.path)")
@@ -42,7 +42,11 @@ class AppState: ObservableObject {
     }
 
     func lockDatabase() {
+        if let url = databaseFileURL {
+            DatabaseBookmark.stopAccessing(url)
+        }
         database = nil
+        databaseFileURL = nil
         isLocked = true
         selectedEntry = nil
         showingAddEntry = false

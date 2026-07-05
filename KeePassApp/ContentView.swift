@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var autoLockService: AutoLockService
     @State private var selectedSidebarItem: SidebarSelection? = .all
     @State private var searchText = ""
     @FocusState private var isSearchFocused: Bool
@@ -12,14 +13,15 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 250)
         } detail: {
             detailView
-                .navigationStackEmbed()
                 .sheet(isPresented: $appState.showingAddEntry) {
                     EntryEditorView(mode: .add)
                         .environmentObject(appState)
+                        .environmentObject(autoLockService)
                 }
                 .sheet(item: $appState.showingEditor) { entry in
                     EntryEditorView(mode: .edit(entry))
                         .environmentObject(appState)
+                        .environmentObject(autoLockService)
                 }
                 .sheet(item: $appState.selectedEntry) { entry in
                     EntryDetailView(entryID: entry.id)
@@ -62,16 +64,8 @@ struct ContentView: View {
     }
 }
 
-private extension View {
-    @ViewBuilder
-    func navigationStackEmbed() -> some View {
-        NavigationStack {
-            self
-        }
-    }
-}
-
 #Preview {
     ContentView()
         .environmentObject(AppState())
+        .environmentObject(AutoLockService.shared)
 }

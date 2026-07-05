@@ -21,16 +21,12 @@ struct KeePassAppApp: App {
                 }
                 #if !os(macOS)
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                    // Touching UI updates activity timestamp.
                     autoLockService.updateActivity()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                     autoLockService.updateActivity()
                 }
-                .gesture(
-                    DragGesture(minimumDistance: 0).onChanged { _ in
-                        autoLockService.updateActivity()
-                    }
-                )
                 #endif
         }
         #if os(macOS)
