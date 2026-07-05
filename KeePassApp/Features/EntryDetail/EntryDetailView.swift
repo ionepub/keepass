@@ -45,11 +45,15 @@ struct EntryDetailView: View {
     }
 
     var body: some View {
-        Group {
+        NavigationStack {
             if let entry = entry {
                 detailContent(for: entry)
             } else {
                 ContentUnavailableView("条目已不存在", systemImage: "trash")
+                    .navigationTitle("账号详情")
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                    #endif
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("关闭") {
