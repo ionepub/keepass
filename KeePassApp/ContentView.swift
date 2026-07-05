@@ -2,24 +2,76 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var appState: AppState
+    @State private var selectedSidebarItem: SidebarSelection? = .all
+    @State private var searchText = ""
+    @FocusState private var isSearchFocused: Bool
 
     var body: some View {
         NavigationSplitView {
-            SidebarView()
+            SidebarView(selection: $selectedSidebarItem, focusSearch: focusSearch)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 250)
         } detail: {
-            if appState.isLocked {
-                LockView()
-            } else {
-                EntryListView(filter: .all)
+            detailView
+                .navigationStackEmbed()
+                .sheet(isPresented: $appState.showingAddEntry) {
+                    EntryEditorView(mode: .add)
+                        .environmentObject(appState)
+                }
+                .sheet(item: $appState.showingEditor) { entry in
+                    EntryEditorView(mode: .edit(entry))
+                        .environmentObject(appState)
+                }
+                .sheet(item: $appState.selectedEntry) { entry in
+                    EntryDetailView(entryID: entry.id)
+                        .environmentObject(appState)
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var detailView: some View {
+        if appState.isLocked {
+            LockView()
+        } else {
+            switch selectedSidebarItem {
+            case .totp:
+                TOTPView()
+            case .all:
+                EntryListView(filter: .all, searchText: $searchText, focusSearch: $isSearchFocused)
+            case .favorites:
+                EntryListView(filter: .favorite, searchText: $searchText, focusSearch: $isSearchFocused)
+            case .tag(let tag):
+                EntryListView(filter: .tag(tag), searchText: $searchText, focusSearch: $isSearchFocused)
+            case .settings:
+                SettingsView()
+            case nil:
+                EntryListView(filter: .all, searchText: $searchText, focusSearch: $isSearchFocused)
+            }
+        }
+    }
+
+    private func focusSearch() {
+        if case .all? = selectedSidebarItem {
+            isSearchFocused = true
+        } else {
+            selectedSidebarItem = .all
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                isSearchFocused = true
             }
         }
     }
 }
 
-struct ContentView_Previews: PreviewProvider {
-    static var previews: some View {
-        ContentView()
-            .environmentObject(AppState())
+private extension View {
+    @ViewBuilder
+    func navigationStackEmbed() -> some View {
+        NavigationStack {
+            self
+        }
     }
+}
+
+#Preview {
+    ContentView()
+        .environmentObject(AppState())
 }

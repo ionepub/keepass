@@ -1,271 +1,186 @@
 import Foundation
 import CryptoKit
-import CommonCrypto
-import Compression
 
-class KDBXManager {
+final class KDBXManager: @unchecked Sendable {
     static let shared = KDBXManager()
+
+    static let defaultPBKDF2Iterations: Int = 600_000
+    static let currentFormatVersion: Int = 2
 
     private init() {}
 
-    func createDemoDatabase() -> KPXDatabase {
-        let entries = [
-            KPXEntry(
-                title: "微信 (Demo)",
-                username: "WeiXin",
-                password: "demo_password_123",
-                url: nil,
-                notes: "这是一个演示账号",
-                tags: ["社交媒体"],
-                customFields: [],
-                lastModified: Date(),
-                isFavorite: true
-            ),
-            KPXEntry(
-                title: "STEAM (Demo)",
-                username: "Play@gmail.com",
-                password: "steam_pass_456",
-                url: "https://steamcommunity.com",
-                notes: nil,
-                tags: ["游戏娱乐"],
-                customFields: [],
-                lastModified: Date(),
-                isFavorite: false
-            ),
-            KPXEntry(
-                title: "招行工资卡 (Demo)",
-                username: "9527 9527 9527 888",
-                password: "bank_pin_789",
-                url: nil,
-                notes: nil,
-                tags: ["银行卡"],
-                customFields: [],
-                lastModified: Date(),
-                isFavorite: false
-            )
-        ]
-
+    func createNewDatabase(name: String) -> KPXDatabase {
         let metadata = KPXMetadata(
-            name: "演示数据库",
-            description: "用于展示的 KeePass 数据库",
-            generator: "KeePassApp MVP",
-            databaseName: "Demo.kdbx"
+            name: name,
+            description: nil,
+            generator: "KeePassApp",
+            databaseName: "\(name).kdbx"
         )
-
-        return KPXDatabase(entries: entries, groups: [], metadata: metadata)
+        return KPXDatabase(entries: [], groups: [], metadata: metadata)
     }
 
     func loadDatabase(from url: URL, password: String) async throws -> KPXDatabase {
-        let data = try Data(contentsOf: url)
-        return try await parseKDBX(data: data, password: password)
+        let data = try await Task.detached(priority: .userInitiated) {
+            try Data(contentsOf: url)
+        }.value
+
+        if let jsonDB = try? JSONDecoder().decode(JSONDatabase.self, from: data) {
+            return jsonDB.toKPXDatabase()
+        }
+
+        return try await Task.detached(priority: .userInitiated) { [self] in
+            try decryptDatabase(data: data, password: password)
+        }.value
     }
 
     func saveDatabase(_ database: KPXDatabase, to url: URL, password: String) async throws {
-        fatalError("KDBX 保存功能待实现")
+        let data = try await encryptDatabase(database: database, password: password)
+        try await Task.detached(priority: .utility) {
+            try data.write(to: url, options: Data.WritingOptions.atomic)
+        }.value
     }
 
-    // MARK: - KDBX Parsing
+    private struct FileHeader: Codable {
+        let magic: String
+        let version: Int
+        let kdfIterations: Int
+        let salt: Data
+        let nonce: Data
+        let tag: Data
 
-    private func parseKDBX(data: Data, password: String) async throws -> KPXDatabase {
-        var offset = 0
-
-        let magic = data[offset..<offset+4]
-        offset += 4
-
-        guard magic == Data([0x03, 0xD9, 0xA2, 0x9A]) else {
-            throw KDBXError.invalidMagicNumber
+        enum CodingKeys: String, CodingKey {
+            case magic, version, kdfIterations, salt, nonce, tag
         }
 
-        _ = data[offset..<offset+2].uint16
-        offset += 2
-        let majorVersion = data[offset..<offset+2].uint16
-        offset += 2
-
-        guard majorVersion == 4 else {
-            throw KDBXError.unsupportedVersion(majorVersion)
+        init(magic: String, version: Int, kdfIterations: Int, salt: Data, nonce: Data, tag: Data) {
+            self.magic = magic
+            self.version = version
+            self.kdfIterations = kdfIterations
+            self.salt = salt
+            self.nonce = nonce
+            self.tag = tag
         }
 
-        let header = try parseHeader(data: data, offset: &offset)
-        let payload = data[offset...]
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            magic = try c.decode(String.self, forKey: .magic)
+            version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+            kdfIterations = try c.decodeIfPresent(Int.self, forKey: .kdfIterations) ?? 1_000
+            salt = try c.decode(Data.self, forKey: .salt)
+            nonce = try c.decode(Data.self, forKey: .nonce)
+            tag = try c.decode(Data.self, forKey: .tag)
+        }
+    }
 
-        let masterKey = try await deriveMasterKey(
-            password: password,
-            kdfParams: header.kdfParameters
+    func encryptDatabase(database: KPXDatabase, password: String) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) { [self] in
+            try encryptDatabaseSync(database: database, password: password)
+        }.value
+    }
+
+    nonisolated func encryptDatabaseSync(database: KPXDatabase, password: String) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let jsonDB = JSONDatabase(database)
+        let plaintext = try encoder.encode(jsonDB)
+
+        let crypto = CryptoProvider.shared
+        let salt = crypto.randomBytes(count: 16)
+        let nonce = crypto.randomBytes(count: 12)
+
+        let key = try crypto.pbkdf2(password: password, salt: salt, iterations: Self.defaultPBKDF2Iterations)
+        let symmetricKey = SymmetricKey(data: key)
+
+        let sealedBox = try ChaChaPoly.seal(plaintext, using: symmetricKey, nonce: ChaChaPoly.Nonce(data: nonce))
+
+        let header = FileHeader(
+            magic: "KPX",
+            version: Self.currentFormatVersion,
+            kdfIterations: Self.defaultPBKDF2Iterations,
+            salt: salt,
+            nonce: nonce,
+            tag: sealedBox.tag
         )
 
-        let decryptedPayload = try decryptPayload(
-            payload: payload,
-            masterKey: masterKey,
-            header: header
-        )
+        let headerData = try JSONEncoder().encode(header)
+        var headerLengthLE = UInt32(headerData.count).littleEndian
+        let headerLength = withUnsafeBytes(of: &headerLengthLE) { Data($0) }
 
-        let xmlData = try parseEncryptedBlocks(data: decryptedPayload)
-        return try parseXMLDatabase(xmlData: xmlData)
-    }
-
-    private func parseHeader(data: Data, offset: inout Int) throws -> KDBXHeader {
-        var header = KDBXHeader()
-
-        while true {
-            let fieldType = data[offset]
-            offset += 1
-
-            let fieldSize = data[offset..<offset+4].uint32
-            offset += 4
-
-            let fieldData = data[offset..<offset+Int(fieldSize)]
-            offset += Int(fieldSize)
-
-            switch fieldType {
-            case 0: break
-            case 1: header.cipher = fieldData
-            case 2: header.comment = String(data: fieldData, encoding: .utf8)
-            case 3: header.masterSeed = fieldData
-            case 4: header.transformSeed = fieldData
-            case 5: header.transformRounds = fieldData.uint64
-            case 6: header.encryptionIV = fieldData
-            case 7: header.protectedStreamKey = fieldData
-            case 8: header.streamStartBytes = fieldData
-            case 9: header.innerRandomStreamId = fieldData.uint32
-            case 10: header.kdfParameters = try parseVariantDictionary(fieldData)
-            case 11: header.publicCustomData = try parseVariantDictionary(fieldData)
-            default: break
-            }
-
-            if fieldType == 0 { break }
-        }
-
-        return header
-    }
-
-    private func parseVariantDictionary(_ data: Data) throws -> [String: VariantValue] {
-        var result: [String: VariantValue] = [:]
-        var offset = 0
-
-        while offset < data.count {
-            let type = data[offset]
-            offset += 1
-
-            guard offset + 4 <= data.count else { break }
-            let keySize = data[offset..<offset+4].uint32
-            offset += 4
-
-            guard offset + Int(keySize) <= data.count else { break }
-            let keyData = data[offset..<offset+Int(keySize)]
-            guard let key = String(data: keyData, encoding: .utf8) else {
-                offset += Int(keySize)
-                continue
-            }
-            offset += Int(keySize)
-
-            guard offset + 4 <= data.count else { break }
-            let valueSize = data[offset..<offset+4].uint32
-            offset += 4
-
-            guard offset + Int(valueSize) <= data.count else { break }
-            let valueData = data[offset..<offset+Int(valueSize)]
-            offset += Int(valueSize)
-
-            switch type {
-            case 0x04: result[key] = .uint32(valueData.uint32)
-            case 0x05: result[key] = .uint64(valueData.uint64)
-            case 0x08: result[key] = .bool(valueData[0] != 0)
-            case 0x0C: result[key] = .int32(valueData.int32)
-            case 0x0D: result[key] = .int64(valueData.int64)
-            case 0x18: result[key] = .string(String(data: valueData, encoding: .utf8) ?? "")
-            case 0x42: result[key] = .data(valueData)
-            default: break
-            }
-        }
-
+        var result = Data(capacity: 4 + headerData.count + sealedBox.ciphertext.count)
+        result.append(headerLength)
+        result.append(headerData)
+        result.append(sealedBox.ciphertext)
         return result
     }
 
-    private func deriveMasterKey(password: String, kdfParams: [String: VariantValue]) async throws -> Data {
-        let passwordData = password.data(using: .utf8) ?? Data()
-        let compositeKey = CryptoProvider.shared.sha256(passwordData)
-
-        guard let salt = kdfParams["S"]?.dataValue,
-              let iterations = kdfParams["I"]?.uint64Value,
-              let memory = kdfParams["M"]?.uint64Value,
-              let parallelism = kdfParams["P"]?.uint32Value else {
-            return compositeKey
+    private nonisolated func decryptDatabase(data: Data, password: String) throws -> KPXDatabase {
+        guard data.count >= 4 else {
+            throw KDBXError.invalidFormat
         }
 
-        return try await argon2id(
-            password: compositeKey,
-            salt: salt,
-            iterations: iterations,
-            memory: memory,
-            parallelism: parallelism
-        )
-    }
-
-    private func decryptPayload(payload: Data, masterKey: Data, header: KDBXHeader) throws -> Data {
-        let cipherUUID = header.cipher
-
-        if cipherUUID == Data([0xD6, 0x03, 0x8A, 0x2B, 0x8B, 0x6F, 0x4C, 0xB5, 0xA5, 0x24, 0x33, 0x9A, 0x31, 0xDB, 0xB5, 0x9A]) {
-            return try chacha20Decrypt(
-                data: payload,
-                key: masterKey,
-                nonce: header.encryptionIV
-            )
-        }
-
-        return payload
-    }
-
-    private func parseEncryptedBlocks(data: Data) throws -> Data {
-        var result = Data()
         var offset = 0
+        let headerLength = data.withUnsafeBytes { ptr -> UInt32 in
+            let raw = ptr.load(fromByteOffset: offset, as: UInt32.self)
+            return UInt32(littleEndian: raw)
+        }
+        offset += 4
 
-        while offset < data.count {
-            _ = data[offset..<offset+4].uint32
-            offset += 4
-
-            _ = data[offset..<offset+32]
-            offset += 32
-
-            let blockSize = data[offset..<offset+4].uint32
-            offset += 4
-
-            if blockSize == 0 { break }
-
-            let blockData = data[offset..<offset+Int(blockSize)]
-            offset += Int(blockSize)
-
-            result.append(blockData)
+        guard offset + Int(headerLength) <= data.count else {
+            throw KDBXError.invalidFormat
         }
 
-        return try decompressGZip(data: result)
-    }
+        let headerData = data[offset..<offset+Int(headerLength)]
+        offset += Int(headerLength)
 
-    private func decompressGZip(data: Data) throws -> Data {
-        return data
-    }
+        guard let header = try? JSONDecoder().decode(FileHeader.self, from: headerData) else {
+            throw KDBXError.invalidFormat
+        }
 
-    private func argon2id(password: Data, salt: Data, iterations: UInt64, memory: UInt64, parallelism: UInt32) async throws -> Data {
-        return CryptoProvider.shared.sha256(password)
-    }
+        guard header.magic == "KPX" else {
+            throw KDBXError.invalidFormat
+        }
 
-    private func chacha20Decrypt(data: Data, key: Data, nonce: Data) throws -> Data {
+        let ciphertext = data[offset...]
+
+        let key = try CryptoProvider.shared.pbkdf2(password: password, salt: header.salt, iterations: header.kdfIterations)
         let symmetricKey = SymmetricKey(data: key)
-        let nonce = try ChaChaPoly.Nonce(data: nonce)
-        let sealedBox = try ChaChaPoly.SealedBox(
-            nonce: nonce,
-            ciphertext: data,
-            tag: Data()
-        )
-        return try ChaChaPoly.open(sealedBox, using: symmetricKey)
-    }
 
-    private func parseXMLDatabase(xmlData: Data) throws -> KPXDatabase {
-        let parser = KeePassXMLParser(data: xmlData)
-        return try parser.parse()
+        let sealedBox = try ChaChaPoly.SealedBox(
+            nonce: ChaChaPoly.Nonce(data: header.nonce),
+            ciphertext: ciphertext,
+            tag: header.tag
+        )
+
+        let decrypted = try ChaChaPoly.open(sealedBox, using: symmetricKey)
+        let jsonDB = try JSONDecoder().decode(JSONDatabase.self, from: decrypted)
+
+        return jsonDB.toKPXDatabase()
     }
 }
 
-// MARK: - Helper Types
+enum KDBXError: Error, LocalizedError {
+    case invalidMagicNumber
+    case unsupportedVersion(UInt16)
+    case decryptionFailed
+    case invalidFormat
+    case unsupportedFormat
+    case invalidPasswordOrFormat
+    case keyDerivationFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidMagicNumber: return "无效的魔数"
+        case .unsupportedVersion(let v): return "不支持的版本 \(v)"
+        case .decryptionFailed: return "解密失败"
+        case .invalidFormat: return "无效的文件格式"
+        case .unsupportedFormat: return "不支持的格式"
+        case .invalidPasswordOrFormat: return "密码错误或文件格式无效"
+        case .keyDerivationFailed: return "密钥派生失败"
+        }
+    }
+}
+
+// MARK: - Helper Types (reserved for future KDBX4 format support)
 
 struct KDBXHeader {
     var cipher: Data = Data()
@@ -289,47 +204,4 @@ enum VariantValue {
     case int64(Int64)
     case string(String)
     case data(Data)
-
-    var uint32Value: UInt32? {
-        if case .uint32(let v) = self { return v }
-        return nil
-    }
-    var uint64Value: UInt64? {
-        if case .uint64(let v) = self { return v }
-        return nil
-    }
-    var dataValue: Data? {
-        if case .data(let v) = self { return v }
-        return nil
-    }
-}
-
-enum KDBXError: Error {
-    case invalidMagicNumber
-    case unsupportedVersion(UInt16)
-    case decryptionFailed
-    case invalidFormat
-}
-
-// MARK: - Data Extensions
-
-extension Data {
-    var uint16: UInt16 {
-        withUnsafeBytes { $0.load(as: UInt16.self) }
-    }
-    var uint32: UInt32 {
-        withUnsafeBytes { $0.load(as: UInt32.self) }
-    }
-    var int32: Int32 {
-        withUnsafeBytes { $0.load(as: Int32.self) }
-    }
-    var uint64: UInt64 {
-        withUnsafeBytes { $0.load(as: UInt64.self) }
-    }
-    var int64: Int64 {
-        withUnsafeBytes { $0.load(as: Int64.self) }
-    }
-    func bytes() -> [UInt8] {
-        return [UInt8](self)
-    }
 }

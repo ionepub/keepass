@@ -1,6 +1,6 @@
 import Foundation
 
-struct KPXDatabase {
+struct KPXDatabase: Codable {
     let entries: [KPXEntry]
     let groups: [KPXGroup]
     let metadata: KPXMetadata
@@ -11,8 +11,8 @@ struct KPXDatabase {
     }
 }
 
-struct KPXEntry: Identifiable {
-    let id = UUID()
+struct KPXEntry: Identifiable, Codable {
+    let id: UUID
     var title: String
     var username: String
     var password: String
@@ -22,23 +22,61 @@ struct KPXEntry: Identifiable {
     var customFields: [KPXCustomField]
     var lastModified: Date
     var isFavorite: Bool
+
+    init(
+        id: UUID = UUID(),
+        title: String,
+        username: String,
+        password: String,
+        url: String? = nil,
+        notes: String? = nil,
+        tags: [String],
+        customFields: [KPXCustomField] = [],
+        lastModified: Date = Date(),
+        isFavorite: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.username = username
+        self.password = password
+        self.url = url
+        self.notes = notes
+        self.tags = tags
+        self.customFields = customFields
+        self.lastModified = lastModified
+        self.isFavorite = isFavorite
+    }
 }
 
-struct KPXCustomField: Identifiable {
-    let id = UUID()
+struct KPXCustomField: Identifiable, Codable {
+    let id: UUID
     var key: String
     var value: String
     var isProtected: Bool
+
+    init(id: UUID = UUID(), key: String, value: String, isProtected: Bool = false) {
+        self.id = id
+        self.key = key
+        self.value = value
+        self.isProtected = isProtected
+    }
 }
 
-struct KPXGroup: Identifiable {
-    let id = UUID()
+struct KPXGroup: Identifiable, Codable {
+    let id: UUID
     var name: String
     var entries: [KPXEntry]
     var subgroups: [KPXGroup]
+
+    init(id: UUID = UUID(), name: String, entries: [KPXEntry] = [], subgroups: [KPXGroup] = []) {
+        self.id = id
+        self.name = name
+        self.entries = entries
+        self.subgroups = subgroups
+    }
 }
 
-struct KPXMetadata {
+struct KPXMetadata: Codable {
     var name: String
     var description: String?
     var generator: String?

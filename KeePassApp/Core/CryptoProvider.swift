@@ -1,47 +1,50 @@
 import Foundation
 import CryptoKit
 import CommonCrypto
+import Security
 
-class CryptoProvider {
+final class CryptoProvider: @unchecked Sendable {
     static let shared = CryptoProvider()
 
     private init() {}
 
-    func sha256(_ data: Data) -> Data {
-        let hash = SHA256.hash(data: data)
-        return Data(hash)
+    nonisolated func sha256(_ data: Data) -> Data {
+        Data(SHA256.hash(data: data))
     }
 
-    func sha512(_ data: Data) -> Data {
-        let hash = SHA512.hash(data: data)
-        return Data(hash)
+    nonisolated func sha512(_ data: Data) -> Data {
+        Data(SHA512.hash(data: data))
     }
 
-    func hmacSHA256(key: Data, data: Data) -> Data {
+    nonisolated func hmacSHA256(key: Data, data: Data) -> Data {
         let key = SymmetricKey(data: key)
-        let signature = HMAC<SHA256>.authenticationCode(for: data, using: key)
-        return Data(signature)
+        return Data(HMAC<SHA256>.authenticationCode(for: data, using: key))
     }
 
-    func randomBytes(count: Int) -> Data {
+    nonisolated func randomBytes(count: Int) -> Data {
         var bytes = [UInt8](repeating: 0, count: count)
-        _ = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+        precondition(SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess)
         return Data(bytes)
     }
-}
 
-// MARK: - AES Decryption
-extension CryptoProvider {
-    func aesDecrypt(ciphertext: Data, key: Data, iv: Data) throws -> Data {
-        let symmetricKey = SymmetricKey(data: key)
-        let nonce = try AES.GCM.Nonce(data: iv)
+    nonisolated func pbkdf2(password: String, salt: Data, iterations: Int, keyLength: Int = 32) throws -> Data {
+        let passwordData = Array(password.utf8)
+        let saltArray = Array(salt)
+        var derivedKey = [UInt8](repeating: 0, count: keyLength)
 
-        let sealedBox = try AES.GCM.SealedBox(
-            nonce: nonce,
-            ciphertext: ciphertext,
-            tag: Data()
+        let status = CCKeyDerivationPBKDF(
+            CCPBKDFAlgorithm(kCCPBKDF2),
+            passwordData, passwordData.count,
+            saltArray, saltArray.count,
+            CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+            UInt32(iterations),
+            &derivedKey, derivedKey.count
         )
 
-        return try AES.GCM.open(sealedBox, using: symmetricKey)
+        guard status == kCCSuccess else {
+            throw NSError(domain: "CryptoProvider", code: -1, userInfo: [NSLocalizedDescriptionKey: "密钥派生失败"])
+        }
+
+        return Data(derivedKey)
     }
 }

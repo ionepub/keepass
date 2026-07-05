@@ -1,17 +1,10 @@
 import SwiftUI
 
-enum EntryFilter: Equatable {
-    case all
-    case favorite
-    case tag(String)
-}
-
 struct EntryListView: View {
     @EnvironmentObject var appState: AppState
-    @State private var searchText = ""
     let filter: EntryFilter
-
-    private let collation = LocalizedIndexedCollation.current
+    @Binding var searchText: String
+    var focusSearch: FocusState<Bool>.Binding
 
     var filteredEntries: [KPXEntry] {
         guard let db = appState.database else { return [] }
@@ -27,13 +20,21 @@ struct EntryListView: View {
         }
 
         if !searchText.isEmpty {
-            entries = entries.filter {
-                $0.title.localizedCaseInsensitiveContains(searchText) ||
-                $0.username.localizedCaseInsensitiveContains(searchText)
+            let q = searchText.localizedLowercase
+            entries = entries.filter { entry in
+                entry.title.localizedCaseInsensitiveContains(q) ||
+                entry.username.localizedCaseInsensitiveContains(q) ||
+                (entry.url?.localizedCaseInsensitiveContains(q) ?? false) ||
+                (entry.notes?.localizedCaseInsensitiveContains(q) ?? false) ||
+                entry.tags.contains(where: { $0.localizedCaseInsensitiveContains(q) }) ||
+                entry.customFields.contains(where: {
+                    $0.key.localizedCaseInsensitiveContains(q) ||
+                    $0.value.localizedCaseInsensitiveContains(q)
+                })
             }
         }
 
-        return entries
+        return entries.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
     var groupedEntries: [String: [KPXEntry]] {
@@ -72,20 +73,15 @@ struct EntryListView: View {
                     }
                 }
             }
+
+            if filteredEntries.isEmpty && !searchText.isEmpty {
+                ContentUnavailableView.search(text: searchText)
+            }
         }
         .listStyle(.inset)
         .navigationTitle(navigationTitle)
-        .searchable(text: $searchText, placement: .toolbar)
-        .sheet(item: $appState.selectedEntry) { entry in
-            EntryDetailView(entry: entry)
-        }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(action: {}) {
-                    Image(systemName: "plus")
-                }
-            }
-        }
+        .searchable(text: $searchText, placement: .toolbar, prompt: "搜索账号")
+        .focused(focusSearch)
     }
 }
 
@@ -124,13 +120,18 @@ struct EntryRowView: View {
     }
 }
 
-struct EntryListView_Previews: PreviewProvider {
-    static var previews: some View {
-        let appState = AppState()
-        appState.database = KDBXManager.shared.createDemoDatabase()
-        appState.isLocked = false
-
-        return EntryListView(filter: .all)
-            .environmentObject(appState)
-    }
+#Preview {
+    @Previewable @StateObject var appState = AppState()
+    @Previewable @State var search = ""
+    @Previewable @FocusState var focus: Bool
+    appState.database = KPXDatabase(
+        entries: [
+            KPXEntry(title: "示例账号", username: "user", password: "pass", tags: [])
+        ],
+        groups: [],
+        metadata: KPXMetadata(name: "Preview", description: nil, generator: nil, databaseName: nil)
+    )
+    appState.isLocked = false
+    return EntryListView(filter: .all, searchText: $search, focusSearch: $focus)
+        .environmentObject(appState)
 }

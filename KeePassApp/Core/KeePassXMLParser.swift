@@ -96,7 +96,7 @@ class KeePassXMLParser: NSObject, XMLParserDelegate {
                 password: entryBuilder.password,
                 url: entryBuilder.url.isEmpty ? nil : entryBuilder.url,
                 notes: entryBuilder.notes.isEmpty ? nil : entryBuilder.notes,
-                tags: entryBuilder.tags.isEmpty ? ["默认"] : entryBuilder.tags,
+                tags: entryBuilder.tags,
                 customFields: entryBuilder.customFields,
                 lastModified: entryBuilder.lastModificationTime,
                 isFavorite: entryBuilder.isFavorite

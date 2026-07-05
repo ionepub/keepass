@@ -2,43 +2,35 @@ import SwiftUI
 
 struct SidebarView: View {
     @EnvironmentObject var appState: AppState
+    @Binding var selection: SidebarSelection?
+    let focusSearch: () -> Void
 
     var body: some View {
-        List {
+        List(selection: $selection) {
             Section {
-                NavigationLink {
-                    TOTPView()
-                } label: {
+                NavigationLink(value: SidebarSelection.totp) {
                     Label("动态密码", systemImage: "key.viewfinder")
                 }
 
-                NavigationLink {
-                    EntryListView(filter: .all)
-                } label: {
+                NavigationLink(value: SidebarSelection.all) {
                     Label("全部账号", systemImage: "list.bullet")
                 }
 
-                NavigationLink {
-                    EntryListView(filter: .favorite)
-                } label: {
+                NavigationLink(value: SidebarSelection.favorites) {
                     Label("我的收藏", systemImage: "heart")
                 }
             }
 
             Section("标签") {
                 ForEach(appState.allTags, id: \.self) { tag in
-                    NavigationLink {
-                        EntryListView(filter: .tag(tag))
-                    } label: {
-                        Label(tag, systemImage: tagIcon(for: tag))
+                    NavigationLink(value: SidebarSelection.tag(tag)) {
+                        Label(tag, systemImage: "tag.fill")
                     }
                 }
             }
 
             Section {
-                NavigationLink {
-                    SettingsView()
-                } label: {
+                NavigationLink(value: SidebarSelection.settings) {
                     Label("设置", systemImage: "gearshape")
                 }
             }
@@ -46,35 +38,24 @@ struct SidebarView: View {
         .listStyle(.sidebar)
         .navigationTitle("账号本子")
         .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Button(action: {}) {
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: { appState.showingAddEntry = true }) {
                     Image(systemName: "plus")
                 }
+                .disabled(appState.isLocked)
             }
-            ToolbarItem(placement: .automatic) {
-                Button(action: {}) {
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: focusSearch) {
                     Image(systemName: "magnifyingglass")
                 }
+                .disabled(appState.isLocked)
             }
-        }
-    }
-
-    private func tagIcon(for tag: String) -> String {
-        switch tag {
-        case "社交媒体": return "message"
-        case "游戏娱乐": return "gamecontroller"
-        case "银行卡": return "creditcard"
-        default: return "tag"
         }
     }
 }
 
-struct SidebarView_Previews: PreviewProvider {
-    static var previews: some View {
-        let appState = AppState()
-        appState.database = KDBXManager.shared.createDemoDatabase()
-
-        return SidebarView()
-            .environmentObject(appState)
-    }
+#Preview {
+    @Previewable @StateObject var appState = AppState()
+    return SidebarView(selection: .constant(.all), focusSearch: {})
+        .environmentObject(appState)
 }

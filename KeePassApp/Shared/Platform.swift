@@ -24,6 +24,14 @@ extension Pasteboard {
         general.setString(string, forType: .string)
         #endif
     }
+
+    static func clear() {
+        #if os(iOS)
+        general.string = ""
+        #elseif os(macOS)
+        general.clearContents()
+        #endif
+    }
 }
 
 extension String {
