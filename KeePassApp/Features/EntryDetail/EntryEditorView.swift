@@ -300,7 +300,20 @@ struct PasswordGeneratorContent: View {
                 }
 
                 Section("选项") {
-                    Stepper("长度: \(length)", value: $length, in: 4...64)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("长度")
+                            Spacer()
+                            Text("\(length)")
+                                .font(.system(.body, design: .monospaced))
+                                .foregroundColor(.secondary)
+                        }
+                        Slider(value: Binding(
+                            get: { Double(length) },
+                            set: { length = Int($0.rounded()) }
+                        ), in: 4...64, step: 1)
+                    }
+                    .padding(.vertical, 2)
                     Toggle("大写字母 (A-Z)", isOn: $includeUppercase)
                     Toggle("小写字母 (a-z)", isOn: $includeLowercase)
                     Toggle("数字 (0-9)", isOn: $includeNumbers)
