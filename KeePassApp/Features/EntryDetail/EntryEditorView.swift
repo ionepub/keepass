@@ -51,27 +51,36 @@ struct EntryEditorView: View {
                                 .frame(width: 56, alignment: .trailing)
                             TextField("", text: $title)
                                 .textFieldStyle(.roundedBorder)
-                            // Reserve space for the 3 password buttons so all fields align left
-                            Color.clear.frame(width: 3*28 + 2*2, height: 1)
                         }
                         HStack(alignment: .center, spacing: 12) {
                             Text("用户名")
                                 .frame(width: 56, alignment: .trailing)
                             TextField("", text: $username)
                                 .textFieldStyle(.roundedBorder)
-                            Color.clear.frame(width: 3*28 + 2*2, height: 1)
                         }
-                        HStack(alignment: .center, spacing: 12) {
-                            Text("密码")
-                                .frame(width: 56, alignment: .trailing)
-                            passwordField
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .center, spacing: 12) {
+                                Text("密码")
+                                    .frame(width: 56, alignment: .trailing)
+                                Group {
+                                    if showingPassword {
+                                        TextField("", text: $password)
+                                    } else {
+                                        SecureField("", text: $password)
+                                    }
+                                }
+                                .textFieldStyle(.roundedBorder)
+                            }
+                            HStack(spacing: 12) {
+                                Color.clear.frame(width: 56 + 12, height: 1)
+                                passwordButtons
+                            }
                         }
                         HStack(alignment: .center, spacing: 12) {
                             Text("网址")
                                 .frame(width: 56, alignment: .trailing)
                             TextField("", text: $url)
                                 .textFieldStyle(.roundedBorder)
-                            Color.clear.frame(width: 3*28 + 2*2, height: 1)
                         }
                     }
                     .padding(.vertical, 4)
@@ -150,42 +159,29 @@ struct EntryEditorView: View {
     }
 
     @ViewBuilder
-    private var passwordField: some View {
-        HStack(alignment: .center, spacing: 6) {
-            Group {
-                if showingPassword {
-                    TextField("", text: $password)
-                } else {
-                    SecureField("", text: $password)
-                }
+    private var passwordButtons: some View {
+        HStack(spacing: 16) {
+            Button {
+                showingPassword.toggle()
+            } label: {
+                Label(showingPassword ? "隐藏密码" : "显示密码",
+                      systemImage: showingPassword ? "eye.slash" : "eye")
             }
-            .textFieldStyle(.roundedBorder)
-            .frame(maxWidth: .infinity)
-
-            HStack(spacing: 2) {
-                Button(action: { showingPassword.toggle() }) {
-                    Image(systemName: showingPassword ? "eye.slash" : "eye")
-                        .frame(width: 28, height: 24)
-                }
-                .buttonStyle(.plain)
-                .help(showingPassword ? "隐藏密码" : "显示密码")
-
-                Button(action: { password = PasswordGenerator().generate() }) {
-                    Image(systemName: "wand.and.stars")
-                        .frame(width: 28, height: 24)
-                }
-                .buttonStyle(.plain)
-                .help("生成随机密码")
-
-                Button(action: { showingPasswordGenerator = true }) {
-                    Image(systemName: "slider.horizontal.3")
-                        .frame(width: 28, height: 24)
-                }
-                .buttonStyle(.plain)
-                .help("密码生成器选项")
+            Button {
+                password = PasswordGenerator().generate()
+            } label: {
+                Label("随机生成", systemImage: "wand.and.stars")
             }
-            .fixedSize()
+            Button {
+                showingPasswordGenerator = true
+            } label: {
+                Label("生成器", systemImage: "slider.horizontal.3")
+            }
+            Spacer()
         }
+        .buttonStyle(.plain)
+        .font(.footnote)
+        .foregroundColor(.blue)
     }
 
     private func save() {
