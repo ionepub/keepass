@@ -20,12 +20,19 @@ final class WebDAVConfigStore: ObservableObject {
     @Published private(set) var config: WebDAVConfig?
     @Published private(set) var lastSyncDate: Date?
 
+    // Cached in memory so we don't hit Keychain (and trigger permission prompts) on
+    // every auto-upload. Cleared via clear() / when the database locks.
+    private var cachedPassword: String?
+
     private init() {
         load()
     }
 
     var password: String? {
-        KeychainService.getString(forKey: passwordKey)
+        if let cached = cachedPassword { return cached }
+        let p = KeychainService.getString(forKey: passwordKey)
+        cachedPassword = p
+        return p
     }
 
     var lastETag: String? {
@@ -38,16 +45,20 @@ final class WebDAVConfigStore: ObservableObject {
               let cfg = try? JSONDecoder().decode(WebDAVConfig.self, from: data) else {
             config = nil
             lastSyncDate = nil
+            cachedPassword = nil
             return
         }
         config = cfg
         lastSyncDate = defaults.object(forKey: lastSyncKey) as? Date
+        // Pre-fetch password into the cache once on load so subsequent reads are free.
+        cachedPassword = KeychainService.getString(forKey: passwordKey)
     }
 
     func save(config: WebDAVConfig, password: String) {
         guard let data = try? JSONEncoder().encode(config) else { return }
         defaults.set(data, forKey: configKey)
         _ = KeychainService.setString(password, forKey: passwordKey)
+        cachedPassword = password
         self.config = config
     }
 
@@ -58,6 +69,13 @@ final class WebDAVConfigStore: ObservableObject {
         KeychainService.delete(forKey: passwordKey)
         config = nil
         lastSyncDate = nil
+        cachedPassword = nil
+    }
+
+    /// Drop the in-memory password cache (e.g. on lock) without touching
+    /// persisted config. Next `password` access will read Keychain once.
+    func invalidateMemoryCache() {
+        cachedPassword = nil
     }
 
     func markSyncSuccess(etag: String?) {

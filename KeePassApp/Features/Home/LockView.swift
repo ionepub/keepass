@@ -115,6 +115,9 @@ struct LockView: View {
         }
         // Save WebDAV config for future sync
         WebDAVConfigStore.shared.save(config: picked.davConfig, password: picked.davPassword)
+        // Record the ETag from our initial download so the first upload sends
+        // If-Match and detects concurrent edits from other devices.
+        WebDAVConfigStore.shared.markSyncSuccess(etag: picked.remoteETag)
         appState.masterPassword = picked.masterPassword
         appState.database = picked.database
         appState.databaseFileURL = resolvedURL
@@ -123,6 +126,10 @@ struct LockView: View {
         autoLockService.updateActivity()
         password = ""
         confirmPassword = ""
+        // We just downloaded from WebDAV, so no need to pull again; but kick
+        // off a background HEAD check in case the file changed between listing
+        // and our download (race window is tiny — harmless if it matches).
+        appState.checkForRemoteUpdatesOnUnlock()
     }
 
     private var unlockView: some View {
@@ -350,6 +357,7 @@ struct LockView: View {
                     appState.isLocked = false
                     autoLockService.updateActivity()
                     password = ""
+                    appState.checkForRemoteUpdatesOnUnlock()
                 }
             } catch {
                 // If we started access for this attempt, balance it on failure.

@@ -90,7 +90,7 @@ nonisolated final class WebDAVService {
         return (etag: response.etag, lastModified: response.lastModified)
     }
 
-    func download(config: WebDAVConfig, password: String) async throws -> Data {
+    func download(config: WebDAVConfig, password: String) async throws -> (data: Data, etag: String?) {
         let url = try remoteFileURL(config: config)
         let request = makeRequest(url: url, method: "GET", config: config, password: password)
         let (data, response) = try await perform(request)
@@ -98,7 +98,7 @@ nonisolated final class WebDAVService {
         guard (200...299).contains(response.statusCode) else {
             throw mapStatus(response.statusCode)
         }
-        return data
+        return (data, response.etag)
     }
 
     func downloadItem(href: String, config: WebDAVConfig, password: String) async throws -> Data {
@@ -113,14 +113,22 @@ nonisolated final class WebDAVService {
         return data
     }
 
-    func upload(config: WebDAVConfig, password: String, data: Data, ifMatch: String?) async throws -> String? {
+    func upload(config: WebDAVConfig, password: String, data: Data, ifMatch: String?, overwrite: Bool = false) async throws -> String? {
         let url = try remoteFileURL(config: config)
         try await ensureParentCollections(for: config, password: password)
         var request = makeRequest(url: url, method: "PUT", config: config, password: password)
         request.httpBody = data
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        if let etag = ifMatch {
+        if overwrite {
+            // Conflict resolution — overwrite unconditionally; no precondition header.
+        } else if let etag = ifMatch {
+            // Subsequent upload: only succeed if remote still matches our last-seen version.
             request.setValue(etag, forHTTPHeaderField: "If-Match")
+        } else {
+            // First upload for a new remote file: only succeed if the file does NOT
+            // already exist (prevents silently overwriting a concurrent first upload
+            // from another device).
+            request.setValue("*", forHTTPHeaderField: "If-None-Match")
         }
         let (_, response) = try await perform(request)
         if response.statusCode == 412 { throw WebDAVError.conflict }

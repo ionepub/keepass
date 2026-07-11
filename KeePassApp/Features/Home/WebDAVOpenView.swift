@@ -7,6 +7,7 @@ struct WebDAVPickedDatabase {
     let masterPassword: String
     let davConfig: WebDAVConfig
     let davPassword: String
+    let remoteETag: String?
 }
 
 struct WebDAVOpenView: View {
@@ -73,10 +74,12 @@ struct WebDAVOpenView: View {
                         database: save.database,
                         masterPassword: save.masterPassword,
                         davConfig: save.davConfig,
-                        davPassword: save.davPassword
+                        davPassword: save.davPassword,
+                        remoteETag: save.remoteETag
                     )
                     onPick(picked)
                     pendingSave = nil
+                    downloadedETag = nil
                     dismiss()
                 case .failure(let error):
                     errorMessage = "保存失败: \(error.localizedDescription)"
@@ -96,8 +99,10 @@ struct WebDAVOpenView: View {
         let masterPassword: String
         let davConfig: WebDAVConfig
         let davPassword: String
+        let remoteETag: String?
     }
     @State private var pendingSave: PendingSave?
+    @State private var downloadedETag: String?
 
     // MARK: - Step 1: connect
 
@@ -215,6 +220,7 @@ struct WebDAVOpenView: View {
                     files = []
                     errorMessage = ""
                     downloadedData = nil
+                    downloadedETag = nil
                     selectedItem = nil
                 } label: { Label("返回", systemImage: "chevron.left") }
             }
@@ -301,11 +307,12 @@ struct WebDAVOpenView: View {
                     username: config.username,
                     remoteFilename: fileURL.lastPathComponent
                 )
-                let data = try await WebDAVService.shared.download(config: fileCfg, password: davPassword)
+                let downloaded = try await WebDAVService.shared.download(config: fileCfg, password: davPassword)
                 await MainActor.run {
                     isWorking = false
                     connectedConfig = fileCfg
-                    downloadedData = data
+                    downloadedData = downloaded.data
+                    downloadedETag = downloaded.etag
                     masterPassword = ""
                     step = .enterMasterPassword
                 }
@@ -375,6 +382,7 @@ struct WebDAVOpenView: View {
         isWorking = true
         errorMessage = ""
         let pwd = masterPassword
+        let etag = downloadedETag
         Task {
             do {
                 let db = try await KDBXManager.shared.decryptDatabase(data: data, password: pwd)
@@ -387,7 +395,8 @@ struct WebDAVOpenView: View {
                         database: db,
                         masterPassword: pwd,
                         davConfig: cfg,
-                        davPassword: davPassword
+                        davPassword: davPassword,
+                        remoteETag: etag
                     )
                 }
             } catch {
