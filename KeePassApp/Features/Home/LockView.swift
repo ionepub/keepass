@@ -14,6 +14,7 @@ struct LockView: View {
     @State private var isEncrypting = false
     @State private var lastBookmarkedURL: URL?
     @State private var lastBookmarkedName: String?
+    @State private var showingWebDAVOpen = false
     @FocusState private var isPasswordFocused: Bool
 
     private var exportDocument: DataDocument? {
@@ -93,6 +94,35 @@ struct LockView: View {
                 showingSavePicker = true
             }
         }
+        .sheet(isPresented: $showingWebDAVOpen) {
+            WebDAVOpenView { picked in
+                handleWebDAVPick(picked)
+            }
+        }
+    }
+
+    private func handleWebDAVPick(_ picked: WebDAVPickedDatabase) {
+        // fileExporter already saved data to picked.localURL. Persist a bookmark and unlock.
+        let resolvedURL: URL
+        if let bookmarked = DatabaseBookmark.persistBookmark(for: picked.localURL) {
+            lastBookmarkedURL = bookmarked
+            lastBookmarkedName = picked.localURL.lastPathComponent
+            resolvedURL = bookmarked
+        } else {
+            resolvedURL = picked.localURL
+            lastBookmarkedURL = picked.localURL
+            lastBookmarkedName = picked.localURL.lastPathComponent
+        }
+        // Save WebDAV config for future sync
+        WebDAVConfigStore.shared.save(config: picked.davConfig, password: picked.davPassword)
+        appState.masterPassword = picked.masterPassword
+        appState.database = picked.database
+        appState.databaseFileURL = resolvedURL
+        appState.isLocked = false
+        appState.webdavStatus = .idle
+        autoLockService.updateActivity()
+        password = ""
+        confirmPassword = ""
     }
 
     private var unlockView: some View {
@@ -153,6 +183,15 @@ struct LockView: View {
                     .padding()
                     .background(Color.blue.opacity(0.8))
                     .foregroundColor(.white)
+                    .cornerRadius(10)
+            }
+            .buttonStyle(.plain)
+
+            Button(action: { showingWebDAVOpen = true }) {
+                Text("从 WebDAV 打开...")
+                    .frame(width: 300)
+                    .padding()
+                    .background(Color.gray.opacity(0.2))
                     .cornerRadius(10)
             }
             .buttonStyle(.plain)

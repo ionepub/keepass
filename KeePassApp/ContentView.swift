@@ -5,6 +5,7 @@ struct ContentView: View {
     @EnvironmentObject var autoLockService: AutoLockService
     @State private var selectedSidebarItem: SidebarSelection? = .all
     @State private var searchText = ""
+    @State private var navPath = NavigationPath()
     @FocusState private var isSearchFocused: Bool
 
     var body: some View {
@@ -12,26 +13,36 @@ struct ContentView: View {
             SidebarView(selection: $selectedSidebarItem, focusSearch: focusSearch)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 250)
         } detail: {
-            detailView
-                .sheet(isPresented: $appState.showingAddEntry) {
-                    EntryEditorView(mode: .add)
-                        .environmentObject(appState)
-                        .environmentObject(autoLockService)
-                }
-                .sheet(item: $appState.showingEditor) { entry in
-                    EntryEditorView(mode: .edit(entry))
-                        .environmentObject(appState)
-                        .environmentObject(autoLockService)
-                }
-                .sheet(item: $appState.selectedEntry) { entry in
-                    EntryDetailView(entryID: entry.id)
-                        .environmentObject(appState)
-                }
+            NavigationStack(path: $navPath) {
+                detailRoot
+            }
+            .sheet(isPresented: $appState.showingAddEntry) {
+                EntryEditorView(mode: .add)
+                    .environmentObject(appState)
+                    .environmentObject(autoLockService)
+            }
+            .sheet(item: $appState.showingEditor) { entry in
+                EntryEditorView(mode: .edit(entry))
+                    .environmentObject(appState)
+                    .environmentObject(autoLockService)
+            }
+            .sheet(item: $appState.selectedEntry) { entry in
+                EntryDetailView(entryID: entry.id)
+                    .environmentObject(appState)
+            }
+        }
+        .onChange(of: selectedSidebarItem) { _, _ in
+            navPath = NavigationPath()
+        }
+        .onChange(of: appState.isLocked) { _, locked in
+            if locked {
+                navPath = NavigationPath()
+            }
         }
     }
 
     @ViewBuilder
-    private var detailView: some View {
+    private var detailRoot: some View {
         if appState.isLocked {
             LockView()
         } else {

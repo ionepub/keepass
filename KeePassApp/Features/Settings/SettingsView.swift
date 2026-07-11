@@ -18,17 +18,9 @@ struct SettingsView: View {
         List {
             Section("云同步") {
                 NavigationLink {
-                    Text("iCloud 同步设置（即将推出）")
-                        .foregroundColor(.secondary)
+                    WebDAVSettingsView()
                 } label: {
-                    Label("iCloud 云同步", systemImage: "cloud")
-                }
-
-                NavigationLink {
-                    Text("WebDAV 同步设置（即将推出）")
-                        .foregroundColor(.secondary)
-                } label: {
-                    Label("WebDAV 云同步", systemImage: "cloud")
+                    Label("WebDAV 同步", systemImage: "arrow.triangle.2.circlepath")
                 }
             }
 

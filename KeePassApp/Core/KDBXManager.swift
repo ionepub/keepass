@@ -21,7 +21,10 @@ final class KDBXManager {
 
     func loadDatabase(from url: URL, password: String) async throws -> KPXDatabase {
         let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
+        return try await decryptDatabase(data: data, password: password)
+    }
 
+    func decryptDatabase(data: Data, password: String) async throws -> KPXDatabase {
         if let jsonDB = try? JSONDecoder().decode(JSONDatabase.self, from: data) {
             return jsonDB.toKPXDatabase()
         }
