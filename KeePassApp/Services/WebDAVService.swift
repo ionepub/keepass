@@ -53,7 +53,7 @@ nonisolated final class WebDAVService {
         var request = makeRequest(url: url, method: "PROPFIND", config: config, password: password)
         request.setValue("0", forHTTPHeaderField: "Depth")
         request.setValue("application/xml", forHTTPHeaderField: "Content-Type")
-        request.httpBody = WebDAVPropfindParser.propfindBody(depth: 0).data(using: .utf8)
+        request.httpBody = WebDAVPropfindParser.propfindBody.data(using: .utf8)
 
         let (_, response) = try await perform(request)
         guard (200...299).contains(response.statusCode) else {
@@ -63,20 +63,29 @@ nonisolated final class WebDAVService {
 
     func listDatabases(config: WebDAVConfig, password: String) async throws -> [WebDAVFileItem] {
         let url = config.serverURL
-        var request = makeRequest(url: url, method: "PROPFIND", config: config, password: password)
-        request.setValue("1", forHTTPHeaderField: "Depth")
-        request.setValue("application/xml", forHTTPHeaderField: "Content-Type")
-        request.httpBody = WebDAVPropfindParser.propfindBody(depth: 1).data(using: .utf8)
+        // Depth: 1 lists immediate children (widest compatibility). Many WebDAV
+        // servers (坚果云 in particular) either reject or hang on Depth: infinity.
+        let items = try await propfindList(url: url, depth: "1", config: config, password: password)
+        let basePath = url.path.hasSuffix("/") ? url.path : url.path + "/"
+        return items.filter { item in
+            let n = item.name.lowercased()
+            guard n.hasSuffix(".kdbx") else { return false }
+            let href = item.href.hasPrefix("/") ? item.href : "/" + item.href
+            return href != basePath
+        }
+    }
 
+    private func propfindList(url: URL, depth: String, config: WebDAVConfig, password: String) async throws -> [WebDAVFileItem] {
+        var request = makeRequest(url: url, method: "PROPFIND", config: config, password: password)
+        request.setValue(depth, forHTTPHeaderField: "Depth")
+        request.setValue("application/xml", forHTTPHeaderField: "Content-Type")
+        request.httpBody = WebDAVPropfindParser.propfindBody.data(using: .utf8)
+        print("[WebDAV] PROPFIND \(depth) \(url.absoluteString)")
         let (data, response) = try await perform(request)
         guard response.statusCode == 207 || response.statusCode == 200 else {
             throw mapStatus(response.statusCode)
         }
-        let items = WebDAVPropfindParser.parse(data: data)
-        return items.filter { item in
-            let n = item.name.lowercased()
-            return n.hasSuffix(".kdbx")
-        }
+        return WebDAVPropfindParser.parse(data: data)
     }
 
     func fetchMetadata(config: WebDAVConfig, password: String) async throws -> (etag: String?, lastModified: Date?) {
@@ -92,6 +101,7 @@ nonisolated final class WebDAVService {
 
     func download(config: WebDAVConfig, password: String) async throws -> (data: Data, etag: String?) {
         let url = try remoteFileURL(config: config)
+        print("[WebDAV] GET \(url.absoluteString)  (serverURL=\(config.serverURL.absoluteString), remoteFilename=\(config.remoteFilename))")
         let request = makeRequest(url: url, method: "GET", config: config, password: password)
         let (data, response) = try await perform(request)
         if response.statusCode == 404 { throw WebDAVError.notFound }
@@ -197,10 +207,13 @@ nonisolated final class WebDAVService {
     private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let response: URLResponse
+        let method = request.httpMethod ?? "GET"
+        print("[WebDAV] → \(method) \(request.url?.absoluteString ?? "?")")
         do {
             (data, response) = try await session.data(for: request)
         } catch {
             let err = error as NSError
+            print("[WebDAV] ✗ \(method) \(request.url?.absoluteString ?? "?") error=\(err)")
             if err.domain == NSURLErrorDomain && err.code == NSURLErrorCancelled {
                 throw WebDAVError.cancelled
             }
@@ -209,6 +222,7 @@ nonisolated final class WebDAVService {
         guard let http = response as? HTTPURLResponse else {
             throw WebDAVError.invalidResponse(0)
         }
+        print("[WebDAV] ← \(method) \(request.url?.absoluteString ?? "?") status=\(http.statusCode) bytes=\(data.count)")
         if http.statusCode == 401 { throw WebDAVError.unauthorized }
         return (data, http)
     }
@@ -231,8 +245,7 @@ nonisolated final class WebDAVService {
 // MARK: - PROPFIND XML Parser
 
 nonisolated final class WebDAVPropfindParser: NSObject, XMLParserDelegate {
-    static func propfindBody(depth: Int) -> String {
-        """
+    static let propfindBody = """
         <?xml version="1.0" encoding="utf-8"?>
         <D:propfind xmlns:D="DAV:">
           <D:prop>
@@ -244,7 +257,6 @@ nonisolated final class WebDAVPropfindParser: NSObject, XMLParserDelegate {
           </D:prop>
         </D:propfind>
         """
-    }
 
     static func parse(data: Data) -> [WebDAVFileItem] {
         let parser = XMLParser(data: data)

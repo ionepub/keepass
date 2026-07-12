@@ -1,8 +1,8 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct WebDAVPickedDatabase {
-    let localURL: URL
+    let fileData: Data
+    let suggestedFilename: String
     let database: KPXDatabase
     let masterPassword: String
     let davConfig: WebDAVConfig
@@ -19,12 +19,17 @@ struct WebDAVOpenView: View {
     @State private var davPassword = ""
     @State private var masterPassword = ""
     @State private var isWorking = false
+    @State private var isListingFiles = false
     @State private var errorMessage = ""
     @State private var files: [WebDAVFileItem] = []
+    @State private var hasListed = false
     @State private var connectedConfig: WebDAVConfig?
     @State private var selectedItem: WebDAVFileItem?
     @State private var downloadedData: Data?
+    @State private var downloadedETag: String?
     @State private var showDavPassword = false
+    @State private var showManualFilename = false
+    @State private var manualFilename = ""
     @State private var step: Step = .connect
 
     enum Step {
@@ -53,37 +58,9 @@ struct WebDAVOpenView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-            }
-            // Sheet-style file exporter: write decrypted kdbx data to user-chosen local location.
-            .fileExporter(
-                isPresented: Binding(
-                    get: { pendingSave != nil },
-                    set: { if !$0 { pendingSave = nil } }
-                ),
-                document: pendingSave?.document,
-                contentType: .data,
-                defaultFilename: pendingSave?.filename ?? "database.kdbx"
-            ) { result in
-                switch result {
-                case .success(let url):
-                    guard let save = pendingSave else { return }
-                    let picked = WebDAVPickedDatabase(
-                        localURL: url,
-                        database: save.database,
-                        masterPassword: save.masterPassword,
-                        davConfig: save.davConfig,
-                        davPassword: save.davPassword,
-                        remoteETag: save.remoteETag
-                    )
-                    onPick(picked)
-                    pendingSave = nil
-                    downloadedETag = nil
-                    dismiss()
-                case .failure(let error):
-                    errorMessage = "保存失败: \(error.localizedDescription)"
-                    pendingSave = nil
+                    Button("取消") {
+                        dismiss()
+                    }
                 }
             }
         }
@@ -91,18 +68,6 @@ struct WebDAVOpenView: View {
         .frame(minWidth: 520, minHeight: 480)
         #endif
     }
-
-    private struct PendingSave {
-        let document: DataDocument
-        let filename: String
-        let database: KPXDatabase
-        let masterPassword: String
-        let davConfig: WebDAVConfig
-        let davPassword: String
-        let remoteETag: String?
-    }
-    @State private var pendingSave: PendingSave?
-    @State private var downloadedETag: String?
 
     // MARK: - Step 1: connect
 
@@ -171,6 +136,8 @@ struct WebDAVOpenView: View {
         }
         isWorking = true
         errorMessage = ""
+        files = []
+        hasListed = false
         Task {
             do {
                 try await WebDAVService.shared.testConnection(config: cfg, password: davPassword)
@@ -179,8 +146,8 @@ struct WebDAVOpenView: View {
                     isWorking = false
                     connectedConfig = cfg
                     files = list
+                    hasListed = true
                     step = .listFiles
-                    if list.isEmpty { errorMessage = "服务器上没有找到 .kdbx 文件" }
                 }
             } catch {
                 await MainActor.run {
@@ -218,14 +185,17 @@ struct WebDAVOpenView: View {
                     step = .connect
                     connectedConfig = nil
                     files = []
+                    hasListed = false
                     errorMessage = ""
                     downloadedData = nil
                     downloadedETag = nil
                     selectedItem = nil
+                    showManualFilename = false
+                    manualFilename = ""
                 } label: { Label("返回", systemImage: "chevron.left") }
             }
 
-            if files.isEmpty {
+            if isListingFiles || (!hasListed && files.isEmpty) {
                 Section {
                     HStack {
                         Spacer()
@@ -236,6 +206,37 @@ struct WebDAVOpenView: View {
                         Spacer()
                     }
                     .padding(.vertical, 20)
+                }
+            } else if files.isEmpty {
+                Section {
+                    VStack(spacing: 10) {
+                        Label("服务器上未找到 .kdbx 文件", systemImage: "questionmark.folder")
+                            .foregroundColor(.secondary)
+                        Text("你可以输入文件在服务器上的完整路径直接打开，或者返回修改服务器地址到包含数据库的子目录。")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity)
+                }
+                Section {
+                    HStack(spacing: 8) {
+                        TextField("例如 webdavtest/mydb.kdbx", text: $manualFilename)
+                            .textFieldStyle(.roundedBorder)
+                            .disableAutocorrection(true)
+                        Button(action: { downloadManualFile(config: config) }) {
+                            Text("打开")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(manualFilename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isWorking)
+                    }
+                } header: {
+                    Text("手动输入文件路径")
+                } footer: {
+                    Text("路径相对于上面填写的服务器地址。若服务器地址已包含子目录，这里只需填文件名。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
                 }
             } else {
                 Section("选择数据库文件") {
@@ -268,6 +269,27 @@ struct WebDAVOpenView: View {
                         .disabled(isWorking)
                     }
                 }
+                Section {
+                    Button(action: { showManualFilename = true }) {
+                        Label("手动输入文件路径...", systemImage: "character.cursor.ibeam")
+                    }
+                }
+                if showManualFilename {
+                    Section {
+                        HStack(spacing: 8) {
+                            TextField("例如 folder/mydb.kdbx", text: $manualFilename)
+                                .textFieldStyle(.roundedBorder)
+                                .disableAutocorrection(true)
+                            Button(action: { downloadManualFile(config: config) }) {
+                                Text("打开")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(manualFilename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isWorking)
+                        }
+                    } header: {
+                        Text("手动输入文件路径")
+                    }
+                }
             }
 
             if !errorMessage.isEmpty {
@@ -278,20 +300,89 @@ struct WebDAVOpenView: View {
         .listStyle(.insetGrouped)
         #endif
         .onAppear {
-            guard files.isEmpty else { return }
+            guard !hasListed, files.isEmpty else { return }
             Task { await refreshFiles(config: config) }
         }
     }
 
     private func refreshFiles(config: WebDAVConfig) async {
+        await MainActor.run { isListingFiles = true; errorMessage = "" }
         do {
             let list = try await WebDAVService.shared.listDatabases(config: config, password: davPassword)
             await MainActor.run {
+                isListingFiles = false
                 files = list
-                if list.isEmpty { errorMessage = "服务器上没有找到 .kdbx 文件" }
+                hasListed = true
             }
         } catch {
-            await MainActor.run { errorMessage = error.localizedDescription }
+            await MainActor.run {
+                isListingFiles = false
+                hasListed = true
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// Download a file by its relative path from `config.serverURL` (manual entry fallback).
+    private func downloadManualFile(config: WebDAVConfig) {
+        let filename = manualFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !filename.isEmpty else { return }
+        isWorking = true
+        errorMessage = ""
+        selectedItem = nil
+        let fileCfg = WebDAVConfig(
+            serverURL: config.serverURL,
+            username: config.username,
+            remoteFilename: filename
+        )
+        let cleaned = filename
+        Task {
+            do {
+                let downloaded = try await WebDAVService.shared.download(config: fileCfg, password: davPassword)
+                // Build a pseudo-item for display and continue to master-password step.
+                let displayName = (cleaned as NSString).lastPathComponent
+                let item = WebDAVFileItem(
+                    href: filename,
+                    displayName: displayName,
+                    contentLength: Int64(downloaded.data.count),
+                    lastModified: nil,
+                    etag: downloaded.etag
+                )
+                await MainActor.run {
+                    isWorking = false
+                    // Treat the parent dir of manual path as the effective server dir so
+                    // future sync uses the right URL. Split on "/" and append each segment
+                    // individually so embedded slashes aren't percent-encoded.
+                    let segments = filename.split(separator: "/", omittingEmptySubsequences: true).map { String($0) }
+                    let parentURL: URL
+                    if segments.count > 1 {
+                        var p = config.serverURL
+                        for seg in segments.dropLast() {
+                            p.appendPathComponent(seg, isDirectory: true)
+                        }
+                        parentURL = p
+                    } else {
+                        parentURL = config.serverURL
+                    }
+                    let effectiveCfg = WebDAVConfig(
+                        serverURL: parentURL,
+                        username: config.username,
+                        remoteFilename: displayName
+                    )
+                    connectedConfig = effectiveCfg
+                    downloadedData = downloaded.data
+                    downloadedETag = downloaded.etag
+                    selectedItem = item
+                    masterPassword = ""
+                    step = .enterMasterPassword
+                    showManualFilename = false
+                }
+            } catch {
+                await MainActor.run {
+                    isWorking = false
+                    errorMessage = error.localizedDescription
+                }
+            }
         }
     }
 
@@ -299,6 +390,7 @@ struct WebDAVOpenView: View {
         isWorking = true
         selectedItem = file
         errorMessage = ""
+        print("[WebDAVOpen] selectFile href=\(file.href) name=\(file.name) baseURL=\(config.serverURL.absoluteString)")
         Task {
             do {
                 let fileURL = try resolveFileURL(file: file, base: config.serverURL)
@@ -307,6 +399,7 @@ struct WebDAVOpenView: View {
                     username: config.username,
                     remoteFilename: fileURL.lastPathComponent
                 )
+                print("[WebDAVOpen] resolved fileURL=\(fileURL.absoluteString) parent=\(fileCfg.serverURL.absoluteString) filename=\(fileCfg.remoteFilename)")
                 let downloaded = try await WebDAVService.shared.download(config: fileCfg, password: davPassword)
                 await MainActor.run {
                     isWorking = false
@@ -328,10 +421,24 @@ struct WebDAVOpenView: View {
 
     private func resolveFileURL(file: WebDAVFileItem, base: URL) throws -> URL {
         if let u = URL(string: file.href), u.scheme != nil { return u }
+        let href = file.href
+        // Absolute path (starts with "/") — resolve against the server origin
+        // (scheme + host), not the full base URL. PROPFIND servers typically
+        // return hrefs as root-absolute paths, e.g. "/dav/folder/file.kdbx"
+        // even when the PROPFIND was issued to "https://host/dav/".
+        if href.hasPrefix("/") {
+            guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+                throw WebDAVError.invalidResponse(0)
+            }
+            comps.path = href
+            comps.query = nil
+            comps.fragment = nil
+            guard let u = comps.url else { throw WebDAVError.invalidResponse(0) }
+            return u
+        }
+        // Relative path — append to base as before.
         var baseStr = base.absoluteString
         if !baseStr.hasSuffix("/") { baseStr += "/" }
-        var href = file.href
-        while href.hasPrefix("/") { href.removeFirst() }
         guard let u = URL(string: baseStr + href) else { throw WebDAVError.invalidResponse(0) }
         return u
     }
@@ -388,16 +495,17 @@ struct WebDAVOpenView: View {
                 let db = try await KDBXManager.shared.decryptDatabase(data: data, password: pwd)
                 await MainActor.run {
                     isWorking = false
-                    let doc = DataDocument(data: data)
-                    pendingSave = PendingSave(
-                        document: doc,
-                        filename: item.name,
+                    let picked = WebDAVPickedDatabase(
+                        fileData: data,
+                        suggestedFilename: item.name,
                         database: db,
                         masterPassword: pwd,
                         davConfig: cfg,
                         davPassword: davPassword,
                         remoteETag: etag
                     )
+                    onPick(picked)
+                    dismiss()
                 }
             } catch {
                 await MainActor.run {

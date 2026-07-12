@@ -15,6 +15,8 @@ struct LockView: View {
     @State private var lastBookmarkedURL: URL?
     @State private var lastBookmarkedName: String?
     @State private var showingWebDAVOpen = false
+    @State private var pendingWebDAVPick: WebDAVPickedDatabase?
+    @State private var saveFilename = "mydb.kdbx"
     @FocusState private var isPasswordFocused: Bool
 
     private var exportDocument: DataDocument? {
@@ -59,10 +61,12 @@ struct LockView: View {
             isPresented: $showingSavePicker,
             document: exportDocument,
             contentType: UTType(filenameExtension: "kdbx") ?? .data,
-            defaultFilename: "mydb.kdbx"
+            defaultFilename: saveFilename
         ) { result in
             isEncrypting = false
             pendingExportData = nil
+            let davPick = pendingWebDAVPick
+            pendingWebDAVPick = nil
             switch result {
             case .success(let url):
                 print("[LockView] saved to: \(url.path)")
@@ -74,12 +78,26 @@ struct LockView: View {
                 } else {
                     resolvedURL = url
                 }
-                appState.databaseFileURL = resolvedURL
-                appState.masterPassword = password
-                appState.isLocked = false
-                autoLockService.updateActivity()
-                password = ""
-                confirmPassword = ""
+                if let pick = davPick {
+                    WebDAVConfigStore.shared.save(config: pick.davConfig, password: pick.davPassword)
+                    WebDAVConfigStore.shared.markSyncSuccess(etag: pick.remoteETag)
+                    appState.database = pick.database
+                    appState.databaseFileURL = resolvedURL
+                    appState.masterPassword = pick.masterPassword
+                    appState.isLocked = false
+                    appState.webdavStatus = .idle
+                    autoLockService.updateActivity()
+                    password = ""
+                    confirmPassword = ""
+                    appState.checkForRemoteUpdatesOnUnlock()
+                } else {
+                    appState.databaseFileURL = resolvedURL
+                    appState.masterPassword = password
+                    appState.isLocked = false
+                    autoLockService.updateActivity()
+                    password = ""
+                    confirmPassword = ""
+                }
             case .failure(let error):
                 print("[LockView] save failed: \(error)")
                 errorMessage = "保存失败: \(error.localizedDescription)"
@@ -94,42 +112,17 @@ struct LockView: View {
                 showingSavePicker = true
             }
         }
-        .sheet(isPresented: $showingWebDAVOpen) {
+        .sheet(isPresented: $showingWebDAVOpen, onDismiss: {
+            // Sheet has fully dismissed — now safe to present the fileExporter.
+            if let pick = pendingWebDAVPick {
+                saveFilename = pick.suggestedFilename
+                pendingExportData = pick.fileData
+            }
+        }) {
             WebDAVOpenView { picked in
-                handleWebDAVPick(picked)
+                pendingWebDAVPick = picked
             }
         }
-    }
-
-    private func handleWebDAVPick(_ picked: WebDAVPickedDatabase) {
-        // fileExporter already saved data to picked.localURL. Persist a bookmark and unlock.
-        let resolvedURL: URL
-        if let bookmarked = DatabaseBookmark.persistBookmark(for: picked.localURL) {
-            lastBookmarkedURL = bookmarked
-            lastBookmarkedName = picked.localURL.lastPathComponent
-            resolvedURL = bookmarked
-        } else {
-            resolvedURL = picked.localURL
-            lastBookmarkedURL = picked.localURL
-            lastBookmarkedName = picked.localURL.lastPathComponent
-        }
-        // Save WebDAV config for future sync
-        WebDAVConfigStore.shared.save(config: picked.davConfig, password: picked.davPassword)
-        // Record the ETag from our initial download so the first upload sends
-        // If-Match and detects concurrent edits from other devices.
-        WebDAVConfigStore.shared.markSyncSuccess(etag: picked.remoteETag)
-        appState.masterPassword = picked.masterPassword
-        appState.database = picked.database
-        appState.databaseFileURL = resolvedURL
-        appState.isLocked = false
-        appState.webdavStatus = .idle
-        autoLockService.updateActivity()
-        password = ""
-        confirmPassword = ""
-        // We just downloaded from WebDAV, so no need to pull again; but kick
-        // off a background HEAD check in case the file changed between listing
-        // and our download (race window is tiny — harmless if it matches).
-        appState.checkForRemoteUpdatesOnUnlock()
     }
 
     private var unlockView: some View {
@@ -304,6 +297,8 @@ struct LockView: View {
                 DispatchQueue.main.async {
                     print("[LockView] Setting pendingExportData to trigger save picker")
                     self.appState.database = emptyDB
+                    self.saveFilename = "mydb.kdbx"
+                    self.pendingWebDAVPick = nil
                     self.pendingExportData = data
                 }
             } catch {
