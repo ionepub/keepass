@@ -47,6 +47,7 @@ struct ContentView: View {
         .onChange(of: appState.isLocked) { _, locked in
             if locked {
                 navPath = NavigationPath()
+                selectedSidebarItem = .all
             }
         }
     }

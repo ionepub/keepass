@@ -43,12 +43,27 @@ class AppState: ObservableObject {
         database?.allTags ?? []
     }
 
+    var currentDatabaseReference: DatabaseReference? {
+        DatabaseRegistry.shared.activeEntry
+    }
+
+    var currentDatabaseName: String? {
+        if let active = currentDatabaseReference {
+            return active.name
+        }
+        return database?.metadata.name
+    }
+
     var webdavConfig: WebDAVConfig? {
-        WebDAVConfigStore.shared.config
+        DatabaseRegistry.shared.activeWebDAVConfig
     }
 
     var webdavPassword: String? {
-        WebDAVConfigStore.shared.password
+        DatabaseRegistry.shared.activeWebDAVPassword
+    }
+
+    var recentDatabases: [DatabaseReference] {
+        DatabaseRegistry.shared.entries
     }
 
     init() {
@@ -72,12 +87,20 @@ class AppState: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+
+        // Forward registry changes so views reading through appState re-render
+        DatabaseRegistry.shared.$entries
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        DatabaseRegistry.shared.$activeID
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
     }
 
     func lockDatabase() {
-        if let url = databaseFileURL {
-            DatabaseBookmark.stopAccessing(url)
-        }
+        DatabaseRegistry.shared.stopAccessingActive()
+        DatabaseRegistry.shared.select(id: nil)
+        DatabaseRegistry.shared.invalidatePasswordCache()
         database = nil
         databaseFileURL = nil
         isLocked = true
@@ -86,21 +109,68 @@ class AppState: ObservableObject {
         showingEditor = nil
         masterPassword = nil
         webdavStatus = .idle
-        // Clear the cached WebDAV password from memory while locked; we'll
-        // re-read from Keychain (one hit) on the next post-unlock upload.
-        WebDAVConfigStore.shared.invalidateMemoryCache()
+    }
+
+    // MARK: - Unlock
+
+    func unlock(entry: DatabaseReference, password: String) async throws {
+        guard let resolvedURL = DatabaseRegistry.shared.resolve(id: entry.id) else {
+            throw NSError(
+                domain: "KeePassApp",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "无法访问数据库文件，可能已被移动或删除"]
+            )
+        }
+        let db = try await KDBXManager.shared.loadDatabase(from: resolvedURL, password: password)
+        await MainActor.run {
+            DatabaseRegistry.shared.select(id: entry.id)
+            DatabaseRegistry.shared.touch(id: entry.id)
+            self.databaseFileURL = resolvedURL
+            self.masterPassword = password
+            self.database = db
+            self.isLocked = false
+            self.webdavStatus = .idle
+            AutoLockService.shared.updateActivity()
+        }
+        checkForRemoteUpdatesOnUnlock()
+    }
+
+    func finishUnlockAfterLocalSave(
+        entry: DatabaseReference,
+        database: KPXDatabase,
+        masterPassword: String,
+        localURL: URL
+    ) {
+        DatabaseRegistry.shared.select(id: entry.id)
+        DatabaseRegistry.shared.touch(id: entry.id)
+        self.databaseFileURL = localURL
+        self.masterPassword = masterPassword
+        self.database = database
+        self.isLocked = false
+        self.webdavStatus = .idle
+        AutoLockService.shared.updateActivity()
+        checkForRemoteUpdatesOnUnlock()
+    }
+
+    func removeRecentDatabase(id: UUID) {
+        if DatabaseRegistry.shared.activeID == id {
+            lockDatabase()
+        }
+        DatabaseRegistry.shared.remove(id: id)
     }
 
     // MARK: - WebDAV
 
     func saveWebDAVConfig(config: WebDAVConfig, password: String) {
-        WebDAVConfigStore.shared.save(config: config, password: password)
+        guard let id = DatabaseRegistry.shared.activeID else { return }
+        DatabaseRegistry.shared.saveWebDAV(for: id, config: config, password: password)
         webdavStatus = .idle
         objectWillChange.send()
     }
 
     func clearWebDAVConfig() {
-        WebDAVConfigStore.shared.clear()
+        guard let id = DatabaseRegistry.shared.activeID else { return }
+        DatabaseRegistry.shared.clearWebDAV(for: id)
         webdavStatus = .idle
         objectWillChange.send()
     }
@@ -108,7 +178,12 @@ class AppState: ObservableObject {
     func pushToWebDAV(overwrite: Bool = false, showToast: Bool = true) async throws {
         guard let config = webdavConfig, let password = webdavPassword else { return }
         await MainActor.run { webdavStatus = .syncing }
-        guard let fileURL = databaseFileURL else {
+        let fileURL: URL
+        if let existing = databaseFileURL {
+            fileURL = existing
+        } else if let activeURL = DatabaseRegistry.shared.activeResolvedURL {
+            fileURL = activeURL
+        } else {
             await MainActor.run { webdavStatus = .error("本地文件不存在") }
             throw WebDAVError.notFound
         }
@@ -119,10 +194,11 @@ class AppState: ObservableObject {
             await MainActor.run { webdavStatus = .error("读取本地文件失败: \(error.localizedDescription)") }
             throw error
         }
-        let existingEtag = overwrite ? nil : WebDAVConfigStore.shared.lastETag
+        let existingEtag = overwrite ? nil : DatabaseRegistry.shared.activeLastETag()
         do {
             let newEtag = try await WebDAVService.shared.upload(config: config, password: password, data: data, ifMatch: existingEtag, overwrite: overwrite)
-            WebDAVConfigStore.shared.markSyncSuccess(etag: newEtag)
+            guard !self.isLocked, let activeID = DatabaseRegistry.shared.activeID else { return }
+            DatabaseRegistry.shared.markSyncSuccess(id: activeID, etag: newEtag)
             await MainActor.run {
                 webdavStatus = .synced(Date())
                 if showToast {
@@ -130,11 +206,13 @@ class AppState: ObservableObject {
                 }
             }
         } catch let error as WebDAVError {
-            switch error {
-            case .conflict:
-                await MainActor.run { webdavStatus = .conflict }
-            default:
-                await MainActor.run { webdavStatus = .error(error.localizedDescription) }
+            await MainActor.run {
+                switch error {
+                case .conflict:
+                    webdavStatus = .conflict
+                default:
+                    webdavStatus = .error(error.localizedDescription)
+                }
             }
             throw error
         } catch {
@@ -144,21 +222,22 @@ class AppState: ObservableObject {
     }
 
     func forcePushToWebDAV() async throws {
-        // Upload without If-Match (overwrites remote unconditionally).
         try await pushToWebDAV(overwrite: true)
     }
 
     func pullFromWebDAV(showToast: Bool = true) async throws {
         guard let config = webdavConfig, let password = webdavPassword else { return }
-        guard let fileURL = databaseFileURL, let masterPwd = masterPassword else { return }
+        guard let fileURL = databaseFileURL ?? DatabaseRegistry.shared.activeResolvedURL,
+              let masterPwd = masterPassword else { return }
         await MainActor.run { webdavStatus = .syncing }
         do {
             let downloaded = try await WebDAVService.shared.download(config: config, password: password)
             let db = try await KDBXManager.shared.decryptDatabase(data: downloaded.data, password: masterPwd)
             try downloaded.data.write(to: fileURL, options: .atomic)
+            guard !self.isLocked, let activeID = DatabaseRegistry.shared.activeID else { return }
             await MainActor.run {
                 self.database = db
-                WebDAVConfigStore.shared.markSyncSuccess(etag: downloaded.etag)
+                DatabaseRegistry.shared.markSyncSuccess(id: activeID, etag: downloaded.etag)
                 self.webdavStatus = .synced(Date())
                 if showToast {
                     self.showToast("已从云端同步最新内容", kind: .success)
@@ -170,12 +249,12 @@ class AppState: ObservableObject {
         }
     }
 
-    /// Called after successful auto-save. Uploads to WebDAV if configured, using last known ETag.
-    private func autoUploadToWebDAVIfNeeded() async {
+    func autoUploadToWebDAVIfNeeded() async {
+        guard !isLocked else { return }
         do {
             try await pushToWebDAV(showToast: true)
         } catch {
-            // pushToWebDAV already set webdavStatus; nothing else to do.
+            // pushToWebDAV already set webdavStatus
         }
     }
 
@@ -195,9 +274,6 @@ class AppState: ObservableObject {
 
     // MARK: - Unlock sync
 
-    /// Fire-and-forget check called after unlock. Silently pulls the remote if
-    /// the server has a newer version than our last-seen ETag. Shows a toast on
-    /// success; silently ignores network/auth errors (user didn't ask to sync).
     func checkForRemoteUpdatesOnUnlock() {
         Task { await pullIfRemoteNewer() }
     }
@@ -206,22 +282,20 @@ class AppState: ObservableObject {
     private func pullIfRemoteNewer() async -> Bool {
         guard let config = webdavConfig,
               let password = webdavPassword,
-              let fileURL = databaseFileURL,
+              let fileURL = databaseFileURL ?? DatabaseRegistry.shared.activeResolvedURL,
               let masterPwd = masterPassword else { return false }
         do {
             let meta = try await WebDAVService.shared.fetchMetadata(config: config, password: password)
-            // If server doesn't expose ETag we can't do a cheap change check — skip
-            // to avoid re-downloading on every unlock.
             guard let remoteEtag = meta.etag else { return false }
-            let knownEtag = WebDAVConfigStore.shared.lastETag
+            let knownEtag = DatabaseRegistry.shared.activeLastETag()
             if let known = knownEtag, known == remoteEtag { return false }
-            // Otherwise download the new version.
             let downloaded = try await WebDAVService.shared.download(config: config, password: password)
             let db = try await KDBXManager.shared.decryptDatabase(data: downloaded.data, password: masterPwd)
             try downloaded.data.write(to: fileURL, options: .atomic)
+            guard !self.isLocked, let activeID = DatabaseRegistry.shared.activeID else { return false }
             await MainActor.run {
                 self.database = db
-                WebDAVConfigStore.shared.markSyncSuccess(etag: downloaded.etag)
+                DatabaseRegistry.shared.markSyncSuccess(id: activeID, etag: downloaded.etag)
                 self.webdavStatus = .synced(Date())
                 self.showToast("已从云端同步最新内容", kind: .success)
             }
@@ -229,9 +303,11 @@ class AppState: ObservableObject {
         } catch is CancellationError {
             return false
         } catch {
-            // Silent on network/auth errors — user didn't explicitly request sync.
             print("[AppState] Background unlock pull skipped: \(error)")
             return false
         }
     }
 }
+
+// Helper to access AutoLockService without explicitly passing it in unlock flows.
+// Kept as a free reference since AutoLockService is a singleton.

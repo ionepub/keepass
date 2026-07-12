@@ -35,7 +35,9 @@ struct WebDAVSettingsView: View {
                         }
                     }
             } footer: {
-                Text("开启后，本地数据库的修改会自动上传到 WebDAV 服务器；你也可以在其他设备从 WebDAV 打开同一数据库实现多端同步。")
+                Text("正在为「\(appState.currentDatabaseName ?? "当前数据库")」配置同步。开启后，本地数据库的修改会自动上传到 WebDAV 服务器；你也可以在其他设备从 WebDAV 打开同一数据库实现多端同步。")
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if isEnabled {
@@ -99,7 +101,7 @@ struct WebDAVSettingsView: View {
                             #endif
                     }
 
-                    if let url = URL(string: serverURL), !serverURL.lowercased().hasPrefix("https://") {
+                    if URL(string: serverURL) != nil, !serverURL.lowercased().hasPrefix("https://") {
                         Label("建议使用 HTTPS 以保障密码安全", systemImage: "exclamationmark.triangle")
                             .font(.footnote)
                             .foregroundColor(.orange)
@@ -110,6 +112,8 @@ struct WebDAVSettingsView: View {
                     Text("文件名可包含子目录（如 folder/mydb.kdbx），不存在的目录会自动创建。坚果云用户：地址填 https://dav.jianguoyun.com/dav/ 即可，文件名直接从 dav 根目录起算（如 webdavtest/mydb.kdbx），无需加「我的坚果云」前缀。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Section {

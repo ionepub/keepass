@@ -34,6 +34,34 @@ struct SidebarView: View {
                     Label("设置", systemImage: "gearshape")
                 }
             }
+
+            if !appState.isLocked {
+                Section {
+                    Button(action: { appState.lockDatabase() }) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "lock.fill")
+                                .foregroundColor(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(appState.currentDatabaseName ?? "数据库")
+                                    .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                Group {
+                                    if appState.webdavConfig != nil {
+                                        Label("WebDAV 同步 · 点击锁定", systemImage: "arrow.triangle.2.circlepath")
+                                    } else {
+                                        Text("本地 · 点击锁定")
+                                    }
+                                }
+                                .font(.caption2)
+                                .foregroundColor(appState.webdavConfig != nil ? .green : .secondary)
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
         .listStyle(.sidebar)
         .navigationTitle("账号本子")
@@ -47,6 +75,12 @@ struct SidebarView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button(action: focusSearch) {
                     Image(systemName: "magnifyingglass")
+                }
+                .disabled(appState.isLocked)
+            }
+            ToolbarItem(placement: .secondaryAction) {
+                Button(action: { appState.lockDatabase() }) {
+                    Label("锁定数据库", systemImage: "lock.fill")
                 }
                 .disabled(appState.isLocked)
             }

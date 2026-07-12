@@ -21,6 +21,7 @@ extension Pasteboard {
         #if os(iOS)
         general.string = string
         #elseif os(macOS)
+        general.clearContents()
         general.setString(string, forType: .string)
         #endif
     }

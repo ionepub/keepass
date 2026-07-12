@@ -34,7 +34,10 @@ final class KDBXManager {
     func saveDatabase(_ database: KPXDatabase, to url: URL, password: String) async throws {
         let data = try await encryptKDBX(database: database, password: password)
         try await Task.detached(priority: .utility) {
-            try data.write(to: url, options: Data.WritingOptions.atomic)
+            // Avoid .atomic: atomic writes create a temporary file in the same directory,
+            // which fails on macOS for security-scoped URLs (sandbox only grants access to the
+            // single selected file, not the directory).
+            try data.write(to: url, options: [])
         }.value
     }
 

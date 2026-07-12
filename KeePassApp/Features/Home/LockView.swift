@@ -4,31 +4,32 @@ import UniformTypeIdentifiers
 struct LockView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var autoLockService: AutoLockService
+
+    private enum LockMode: Equatable {
+        case list
+        case enterPassword(entry: DatabaseReference)
+        case createNew
+    }
+
+    @State private var mode: LockMode = .list
     @State private var password = ""
     @State private var confirmPassword = ""
+    @State private var errorMessage = ""
+    @State private var isWorking = false
     @State private var showingFilePicker = false
     @State private var showingSavePicker = false
-    @State private var isCreatingNew = false
-    @State private var errorMessage = ""
-    @State private var pendingExportData: Data?
-    @State private var isEncrypting = false
-    @State private var lastBookmarkedURL: URL?
-    @State private var lastBookmarkedName: String?
     @State private var showingWebDAVOpen = false
+    @State private var pendingSaveContext: PendingSaveContext?
     @State private var pendingWebDAVPick: WebDAVPickedDatabase?
     @State private var saveFilename = "mydb.kdbx"
     @FocusState private var isPasswordFocused: Bool
 
     private var exportDocument: DataDocument? {
-        pendingExportData.map { DataDocument(data: $0) }
-    }
-
-    private var hasRememberedDatabase: Bool {
-        lastBookmarkedURL != nil
+        pendingSaveContext.map { DataDocument(data: $0.exportData) }
     }
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 20) {
             Spacer()
 
             Image(systemName: "lock.shield.fill")
@@ -39,10 +40,13 @@ struct LockView: View {
                 .font(.title)
                 .fontWeight(.medium)
 
-            if isCreatingNew {
+            switch mode {
+            case .list:
+                recentListView
+            case .enterPassword:
+                passwordEntryView
+            case .createNew:
                 createNewView
-            } else {
-                unlockView
             }
 
             Spacer()
@@ -52,10 +56,7 @@ struct LockView: View {
             isPresented: $showingFilePicker,
             allowedContentTypes: [UTType(filenameExtension: "kdbx") ?? .data, .json]
         ) { result in
-            errorMessage = ""
-            if case .success(let url) = result {
-                loadDatabase(from: url, persistBookmark: true)
-            }
+            handleFileImport(result)
         }
         .fileExporter(
             isPresented: $showingSavePicker,
@@ -63,108 +64,61 @@ struct LockView: View {
             contentType: UTType(filenameExtension: "kdbx") ?? .data,
             defaultFilename: saveFilename
         ) { result in
-            isEncrypting = false
-            pendingExportData = nil
-            let davPick = pendingWebDAVPick
-            pendingWebDAVPick = nil
-            switch result {
-            case .success(let url):
-                print("[LockView] saved to: \(url.path)")
-                let resolvedURL: URL
-                if let bookmarked = DatabaseBookmark.persistBookmark(for: url) {
-                    lastBookmarkedURL = bookmarked
-                    lastBookmarkedName = url.lastPathComponent
-                    resolvedURL = bookmarked
-                } else {
-                    resolvedURL = url
-                }
-                if let pick = davPick {
-                    WebDAVConfigStore.shared.save(config: pick.davConfig, password: pick.davPassword)
-                    WebDAVConfigStore.shared.markSyncSuccess(etag: pick.remoteETag)
-                    appState.database = pick.database
-                    appState.databaseFileURL = resolvedURL
-                    appState.masterPassword = pick.masterPassword
-                    appState.isLocked = false
-                    appState.webdavStatus = .idle
-                    autoLockService.updateActivity()
-                    password = ""
-                    confirmPassword = ""
-                    appState.checkForRemoteUpdatesOnUnlock()
-                } else {
-                    appState.databaseFileURL = resolvedURL
-                    appState.masterPassword = password
-                    appState.isLocked = false
-                    autoLockService.updateActivity()
-                    password = ""
-                    confirmPassword = ""
-                }
-            case .failure(let error):
-                print("[LockView] save failed: \(error)")
-                errorMessage = "保存失败: \(error.localizedDescription)"
-            }
+            handleFileExport(result)
         }
-        .onAppear {
-            restoreBookmark()
-            isPasswordFocused = true
-        }
-        .onChange(of: pendingExportData) { _, newValue in
-            if newValue != nil {
-                showingSavePicker = true
-            }
-        }
-        .sheet(isPresented: $showingWebDAVOpen, onDismiss: {
-            // Sheet has fully dismissed — now safe to present the fileExporter.
-            if let pick = pendingWebDAVPick {
-                saveFilename = pick.suggestedFilename
-                pendingExportData = pick.fileData
-            }
-        }) {
+        .sheet(isPresented: $showingWebDAVOpen, onDismiss: handleWebDAVDismiss) {
             WebDAVOpenView { picked in
                 pendingWebDAVPick = picked
             }
         }
+        .onAppear {
+            let recents = appState.recentDatabases
+            if recents.count == 1, let first = recents.first {
+                mode = .enterPassword(entry: first)
+            } else {
+                mode = .list
+            }
+            DispatchQueue.main.async { self.isPasswordFocused = true }
+        }
+        .onChange(of: mode) { _, _ in
+            password = ""
+            confirmPassword = ""
+            errorMessage = ""
+            if case .enterPassword = mode {
+                DispatchQueue.main.async { self.isPasswordFocused = true }
+            }
+        }
     }
 
-    private var unlockView: some View {
+    // MARK: - List mode
+
+    private var recentListView: some View {
         VStack(spacing: 16) {
-            SecureField("输入主密码", text: $password)
-                .textFieldStyle(.roundedBorder)
+            if appState.recentDatabases.isEmpty {
+                VStack(spacing: 8) {
+                    Text("还没有数据库")
+                        .foregroundColor(.secondary)
+                    Text("请打开已有数据库或创建新数据库")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
                 .frame(width: 300)
-                .focused($isPasswordFocused)
-                .onSubmit {
-                    if hasRememberedDatabase {
-                        unlockWithSavedURL()
+                .padding(.vertical, 20)
+            } else {
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach(appState.recentDatabases) { entry in
+                            recentEntryCard(entry)
+                        }
                     }
+                    .padding(.horizontal, 4)
                 }
-
-            if !errorMessage.isEmpty {
-                Text(errorMessage)
-                    .foregroundColor(.red)
-                    .font(.caption)
-                    .frame(width: 300)
-            }
-
-            if hasRememberedDatabase, let name = lastBookmarkedName {
-                Button(action: unlockWithSavedURL) {
-                    VStack(spacing: 4) {
-                        Text("解锁")
-                            .fontWeight(.medium)
-                        Text(name)
-                            .font(.caption)
-                            .opacity(0.8)
-                    }
-                    .frame(width: 300)
-                    .padding()
-                    .background(Color.green)
-                    .foregroundColor(.white)
-                    .cornerRadius(10)
-                }
-                .buttonStyle(.plain)
-                .disabled(password.isEmpty)
+                .frame(maxHeight: 320)
             }
 
             Button(action: { showingFilePicker = true }) {
-                Text(hasRememberedDatabase ? "打开其他数据库..." : "打开现有数据库")
+                Label(hasRememberedDatabase ? "打开其他数据库..." : "打开现有数据库",
+                      systemImage: "folder")
                     .frame(width: 300)
                     .padding()
                     .background(Color.gray.opacity(0.2))
@@ -172,13 +126,17 @@ struct LockView: View {
             }
             .buttonStyle(.plain)
 
-            Button(action: {
-                isCreatingNew = true
-                password = ""
-                confirmPassword = ""
-                errorMessage = ""
-            }) {
-                Text("创建新数据库")
+            Button(action: { showingWebDAVOpen = true }) {
+                Label("从 WebDAV 打开...", systemImage: "network")
+                    .frame(width: 300)
+                    .padding()
+                    .background(Color.gray.opacity(0.2))
+                    .cornerRadius(10)
+            }
+            .buttonStyle(.plain)
+
+            Button(action: beginCreateNew) {
+                Label("创建新数据库", systemImage: "plus.circle")
                     .frame(width: 300)
                     .padding()
                     .background(Color.blue.opacity(0.8))
@@ -186,17 +144,190 @@ struct LockView: View {
                     .cornerRadius(10)
             }
             .buttonStyle(.plain)
-
-            Button(action: { showingWebDAVOpen = true }) {
-                Text("从 WebDAV 打开...")
-                    .frame(width: 300)
-                    .padding()
-                    .background(Color.gray.opacity(0.2))
-                    .cornerRadius(10)
-            }
-            .buttonStyle(.plain)
         }
     }
+
+    private var hasRememberedDatabase: Bool {
+        !appState.recentDatabases.isEmpty
+    }
+
+    private func recentEntryCard(_ entry: DatabaseReference) -> some View {
+        Button {
+            selectEntry(entry)
+        } label: {
+            HStack(spacing: 12) {
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: "doc.fill")
+                        .font(.title2)
+                        .foregroundColor(.green)
+                    if entry.webdav != nil {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            .font(.caption2)
+                            .foregroundColor(.blue)
+                            .background(Color.white.clipShape(Circle()))
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.name)
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Group {
+                        if let wd = entry.webdav {
+                            if let sync = entry.webdavLastSync {
+                                Text("WebDAV · \(sync.formatted(date: .abbreviated, time: .shortened))")
+                            } else {
+                                Text("WebDAV · 配置了 \(wd.remoteFilename)")
+                            }
+                        } else {
+                            Text("本地")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+            .padding(12)
+            .frame(width: 300)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color.gray.opacity(0.1))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        #if os(iOS)
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive) {
+                appState.removeRecentDatabase(id: entry.id)
+            } label: {
+                Label("移除", systemImage: "trash")
+            }
+        }
+        #else
+        .contextMenu {
+            Button(role: .destructive) {
+                appState.removeRecentDatabase(id: entry.id)
+            } label: {
+                Label("移除此数据库", systemImage: "trash")
+            }
+        }
+        #endif
+    }
+
+    // MARK: - Password entry mode
+
+    private var passwordEntryView: some View {
+        let entry: DatabaseReference = {
+            if case .enterPassword(let e) = mode { return e }
+            // Fallback — should not happen since we only show this view in enterPassword mode
+            return appState.recentDatabases.first ?? DatabaseReference(
+                id: UUID(), name: "", bookmarkData: Data(), webdav: nil,
+                webdavLastSync: nil, webdavLastETag: nil, lastUsedAt: Date()
+            )
+        }()
+
+        return VStack(spacing: 16) {
+            Button {
+                mode = .list
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left")
+                    Text("数据库列表")
+                }
+                .font(.footnote)
+                .foregroundColor(.secondary)
+            }
+            .buttonStyle(.plain)
+            .frame(width: 300, alignment: .leading)
+
+            Text(entry.name)
+                .font(.headline)
+                .lineLimit(1)
+                .frame(width: 300)
+
+            if entry.webdav != nil {
+                Label("WebDAV 同步", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption)
+                    .foregroundColor(.green)
+            }
+
+            SecureField("输入主密码", text: $password)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 300)
+                .focused($isPasswordFocused)
+                .onSubmit { unlockSelectedEntry() }
+                .disabled(isWorking)
+
+            if !errorMessage.isEmpty {
+                Text(errorMessage)
+                    .foregroundColor(.red)
+                    .font(.caption)
+                    .frame(width: 300, alignment: .leading)
+            }
+
+            Button(action: unlockSelectedEntry) {
+                HStack(spacing: 8) {
+                    if isWorking {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    VStack(spacing: 2) {
+                        Text("解锁")
+                            .fontWeight(.medium)
+                        Text(entry.name)
+                            .font(.caption)
+                            .opacity(0.8)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(width: 300)
+                .padding()
+                .background(Color.green)
+                .foregroundColor(.white)
+                .cornerRadius(10)
+            }
+            .buttonStyle(.plain)
+            .disabled(password.isEmpty || isWorking)
+        }
+    }
+
+    private func selectEntry(_ entry: DatabaseReference) {
+        errorMessage = ""
+        password = ""
+        mode = .enterPassword(entry: entry)
+    }
+
+    private func unlockSelectedEntry() {
+        guard case .enterPassword(let entry) = mode, !password.isEmpty else { return }
+        isWorking = true
+        errorMessage = ""
+        let pass = password
+        Task {
+            do {
+                try await appState.unlock(entry: entry, password: pass)
+                await MainActor.run {
+                    isWorking = false
+                    password = ""
+                }
+            } catch {
+                await MainActor.run {
+                    isWorking = false
+                    errorMessage = "解锁失败: \(error.localizedDescription)"
+                    DatabaseRegistry.shared.stopAccessing(id: entry.id)
+                }
+            }
+        }
+    }
+
+    // MARK: - Create new mode
 
     private var createNewView: some View {
         VStack(spacing: 12) {
@@ -207,37 +338,38 @@ struct LockView: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 300)
                 .focused($isPasswordFocused)
-                .disabled(isEncrypting)
+                .disabled(isWorking)
 
             SecureField("确认主密码", text: $confirmPassword)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 300)
-                .disabled(isEncrypting)
+                .disabled(isWorking)
 
             if !errorMessage.isEmpty {
                 Text(errorMessage)
                     .foregroundColor(.red)
                     .font(.caption)
+                    .frame(width: 300, alignment: .leading)
             }
 
-            if isEncrypting {
+            if isWorking {
                 ProgressView("正在加密数据库...")
                     .progressViewStyle(CircularProgressViewStyle())
             }
 
             HStack(spacing: 16) {
                 Button("取消") {
-                    isCreatingNew = false
+                    mode = .list
                     password = ""
                     confirmPassword = ""
                     errorMessage = ""
-                    isEncrypting = false
+                    isWorking = false
                 }
                 .frame(width: 140)
                 .padding()
                 .background(Color.gray.opacity(0.2))
                 .cornerRadius(10)
-                .disabled(isEncrypting)
+                .disabled(isWorking)
 
                 Button(action: createNewDatabase) {
                     Text("创建")
@@ -247,22 +379,17 @@ struct LockView: View {
                         .foregroundColor(.white)
                         .cornerRadius(10)
                 }
-                .disabled(password.isEmpty || password != confirmPassword || isEncrypting)
+                .disabled(password.isEmpty || password != confirmPassword || isWorking)
             }
         }
     }
 
-    private func restoreBookmark() {
-        if let (url, name) = DatabaseBookmark.restoreBookmark() {
-            lastBookmarkedURL = url
-            lastBookmarkedName = name
-        }
-    }
-
-    private func unlockWithSavedURL() {
-        guard let url = lastBookmarkedURL, !password.isEmpty else { return }
-        // URL already has security-scoped access started from restoreBookmark().
-        loadDatabase(from: url, persistBookmark: false)
+    private func beginCreateNew() {
+        password = ""
+        confirmPassword = ""
+        errorMessage = ""
+        isWorking = false
+        mode = .createNew
     }
 
     private func createNewDatabase() {
@@ -271,7 +398,7 @@ struct LockView: View {
             return
         }
 
-        isEncrypting = true
+        isWorking = true
         errorMessage = ""
 
         let emptyDB = KPXDatabase(
@@ -295,74 +422,97 @@ struct LockView: View {
                 print("[LockView] Encryption done, size=\(data.count)")
 
                 DispatchQueue.main.async {
-                    print("[LockView] Setting pendingExportData to trigger save picker")
-                    self.appState.database = emptyDB
-                    self.saveFilename = "mydb.kdbx"
-                    self.pendingWebDAVPick = nil
-                    self.pendingExportData = data
+                    print("[LockView] Setting pendingSaveContext to trigger save picker")
+                    // fileExporter appends the extension based on contentType; pass the
+                    // filename without ".kdbx" to avoid "mydb.kdbx.kdbx".
+                    self.saveFilename = "mydb"
+                    self.pendingSaveContext = .createNew(
+                        database: emptyDB,
+                        masterPassword: pass,
+                        encryptedData: data
+                    )
+                    self.showingSavePicker = true
                 }
             } catch {
                 print("[LockView] Encryption error: \(error)")
                 DispatchQueue.main.async {
-                    self.isEncrypting = false
+                    self.isWorking = false
                     self.errorMessage = "加密数据库失败: \(error.localizedDescription)"
                 }
             }
         }
     }
 
-    private func loadDatabase(from url: URL, persistBookmark shouldPersist: Bool) {
-        guard !password.isEmpty else {
-            errorMessage = "请输入密码"
-            return
-        }
+    // MARK: - File import / export handlers
 
-        let pass = password
+    private func handleFileImport(_ result: Result<URL, Error>) {
         errorMessage = ""
-
-        // Ensure security-scoped access is started BEFORE reading the file.
-        // - For unlock-with-saved-URL: access was already started by restoreBookmark().
-        // - For fileImporter-picked URL: persist a fresh bookmark (which also calls
-        //   startAccessing on the resolved URL) so access survives app restarts.
-        let resolvedURL: URL
-        let resolvedName: String
-        if shouldPersist {
-            if let bookmarked = DatabaseBookmark.persistBookmark(for: url) {
-                resolvedURL = bookmarked
-            } else if url.startAccessingSecurityScopedResource() {
-                resolvedURL = url
-            } else {
-                resolvedURL = url
+        if case .success(let url) = result {
+            guard let ref = DatabaseRegistry.shared.addLocalDatabase(url: url) else {
+                errorMessage = "无法访问所选文件"
+                return
             }
-            resolvedName = url.lastPathComponent
-        } else {
-            resolvedURL = url
-            resolvedName = lastBookmarkedName ?? url.lastPathComponent
+            password = ""
+            mode = .enterPassword(entry: ref)
         }
+    }
 
-        Task {
-            do {
-                let db = try await KDBXManager.shared.loadDatabase(from: resolvedURL, password: pass)
-                lastBookmarkedURL = resolvedURL
-                lastBookmarkedName = resolvedName
-                await MainActor.run {
-                    appState.masterPassword = pass
-                    appState.database = db
-                    appState.databaseFileURL = resolvedURL
-                    appState.isLocked = false
-                    autoLockService.updateActivity()
-                    password = ""
-                    appState.checkForRemoteUpdatesOnUnlock()
-                }
-            } catch {
-                // If we started access for this attempt, balance it on failure.
-                if shouldPersist {
-                    DatabaseBookmark.stopAccessing(resolvedURL)
-                }
-                await MainActor.run {
-                    errorMessage = "加载失败: \(error.localizedDescription)"
-                }
+    private func handleFileExport(_ result: Result<URL, Error>) {
+        isWorking = false
+        let context = pendingSaveContext
+        pendingSaveContext = nil
+
+        switch result {
+        case .success(let url):
+            print("[LockView] saved to: \(url.path)")
+            guard let ref = DatabaseRegistry.shared.addLocalDatabase(url: url) else {
+                errorMessage = "无法保存到所选位置"
+                return
             }
+            guard let resolvedURL = DatabaseRegistry.shared.resolvedURL(for: ref.id) else {
+                errorMessage = "无法访问已保存的文件"
+                return
+            }
+
+            switch context {
+            case .createNew(let db, let masterPwd, _):
+                appState.finishUnlockAfterLocalSave(
+                    entry: ref, database: db, masterPassword: masterPwd, localURL: resolvedURL
+                )
+            case .webdavDownload(let pick):
+                DatabaseRegistry.shared.saveWebDAV(
+                    for: ref.id, config: pick.davConfig, password: pick.davPassword
+                )
+                DatabaseRegistry.shared.markSyncSuccess(id: ref.id, etag: pick.remoteETag)
+                appState.finishUnlockAfterLocalSave(
+                    entry: ref, database: pick.database,
+                    masterPassword: pick.masterPassword, localURL: resolvedURL
+                )
+                appState.webdavStatus = .idle
+            case .none:
+                break
+            }
+            password = ""
+            confirmPassword = ""
+
+        case .failure(let error):
+            print("[LockView] save failed: \(error)")
+            errorMessage = "保存失败: \(error.localizedDescription)"
+        }
+    }
+
+    private func handleWebDAVDismiss() {
+        if let pick = pendingWebDAVPick {
+            // Strip .kdbx from the suggested name to avoid double-extension;
+            // fileExporter will append it based on contentType.
+            var name = pick.suggestedFilename
+            if name.lowercased().hasSuffix(".kdbx") {
+                name = String(name.dropLast(5))
+            }
+            saveFilename = name
+            pendingSaveContext = .webdavDownload(pick: pick)
+            pendingWebDAVPick = nil
+            showingSavePicker = true
         }
     }
 }

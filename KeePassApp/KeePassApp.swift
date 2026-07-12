@@ -38,6 +38,13 @@ struct KeePassAppApp: App {
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(appState.isLocked)
             }
+            CommandGroup(after: .newItem) {
+                Button("锁定数据库") {
+                    appState.lockDatabase()
+                }
+                .keyboardShortcut("l", modifiers: .command)
+                .disabled(appState.isLocked)
+            }
         }
         #endif
     }

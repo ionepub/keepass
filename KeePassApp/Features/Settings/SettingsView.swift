@@ -4,7 +4,6 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var autoLockService: AutoLockService
-    @AppStorage("requireAuthOnLaunch") private var requireAuthOnLaunch = true
     @AppStorage("autoLockTimeout") private var autoLockTimeout = 1 {
         didSet {
             autoLockService.autoLockTimeout = TimeInterval(autoLockTimeout * 60)
@@ -41,10 +40,6 @@ struct SettingsView: View {
             }
 
             Section("安全") {
-                Toggle(isOn: $requireAuthOnLaunch) {
-                    Text("启动时需要验证密码")
-                }
-
                 NavigationLink {
                     AutoLockSettingsView(timeout: $autoLockTimeout)
                 } label: {
@@ -92,9 +87,12 @@ struct SettingsView: View {
             allowedContentTypes: [.json]
         ) { result in
             if case .success(let url) = result {
+                let started = url.startAccessingSecurityScopedResource()
+                defer { if started { url.stopAccessingSecurityScopedResource() } }
                 do {
                     let data = try Data(contentsOf: url)
                     let jsonDB = try JSONDecoder().decode(JSONDatabase.self, from: data)
+                    let importedCount = jsonDB.entries.count
                     if let current = appState.database {
                         appState.database = KPXDatabase(
                             entries: current.entries + jsonDB.entries,
@@ -104,8 +102,10 @@ struct SettingsView: View {
                     } else {
                         appState.database = jsonDB.toKPXDatabase()
                     }
+                    appState.showToast("已导入 \(importedCount) 条账号", kind: .success)
                 } catch {
                     print("[Settings] Import error: \(error)")
+                    appState.showToast("导入失败: \(error.localizedDescription)", kind: .error)
                 }
             }
         }
