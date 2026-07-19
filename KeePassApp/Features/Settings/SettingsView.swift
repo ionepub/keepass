@@ -59,6 +59,12 @@ struct SettingsView: View {
             }
 
             Section("关于") {
+                NavigationLink {
+                    FAQView()
+                } label: {
+                    Label("使用帮助", systemImage: "questionmark.circle")
+                }
+
                 HStack {
                     Text("版本")
                     Spacer()

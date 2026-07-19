@@ -30,6 +30,7 @@ class AppState: ObservableObject {
     @Published var databaseFileURL: URL?
     @Published var webdavStatus: WebDAVStatus = .idle
     @Published var toast: ToastMessage?
+    @Published var showingHelp = false
     var masterPassword: String?
     private var toastDismissTask: Task<Void, Never>?
 

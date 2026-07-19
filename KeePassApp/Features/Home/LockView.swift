@@ -30,6 +30,17 @@ struct LockView: View {
 
     var body: some View {
         VStack(spacing: 20) {
+            HStack {
+                Spacer()
+                Button { appState.showingHelp = true } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.title2)
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 8)
+
             Spacer()
 
             Image(systemName: "lock.shield.fill")

@@ -31,6 +31,14 @@ struct ContentView: View {
                     EntryDetailView(entryID: entry.id)
                         .environmentObject(appState)
                 }
+                .sheet(isPresented: $appState.showingHelp) {
+                    NavigationStack {
+                        FAQView()
+                    }
+                    #if os(macOS)
+                    .frame(minWidth: 560, minHeight: 680)
+                    #endif
+                }
             }
 
             if let toast = appState.toast {

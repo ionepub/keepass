@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline';">
+  <title>使用帮助</title>
+  <style>
+    :root {
+      --bg: transparent;
+      --fg: #1d1d1f;
+      --fg-secondary: #6e6e73;
+      --link: #007aff;
+      --code-bg: #f2f2f7;
+      --hr: #d1d1d6;
+      --accent: #34c759;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --fg: #f5f5f7;
+        --fg-secondary: #8e8e93;
+        --link: #0a84ff;
+        --code-bg: #1c1c1e;
+        --hr: #38383a;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html {
+      font: -apple-system-body;
+      font-size: 17px;
+    }
+    body {
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", sans-serif;
+      line-height: 1.47;
+      padding: 16px 20px 40px;
+      max-width: 680px;
+      margin: 0 auto;
+      word-wrap: break-word;
+    }
+    h1 {
+      font-size: 1.65em;
+      font-weight: 700;
+      margin: 0.5em 0 0.8em;
+      letter-spacing: -0.02em;
+    }
+    h2 {
+      font-size: 1.25em;
+      font-weight: 600;
+      margin: 1.8em 0 0.6em;
+      padding-bottom: 0.3em;
+      border-bottom: 1px solid var(--hr);
+      letter-spacing: -0.01em;
+    }
+    h3 {
+      font-size: 1.05em;
+      font-weight: 600;
+      margin: 1.2em 0 0.4em;
+    }
+    p { margin: 0.6em 0; }
+    ul, ol { margin: 0.6em 0; padding-left: 1.5em; }
+    li { margin: 0.3em 0; }
+    a { color: var(--link); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: "SF Mono", Menlo, Consolas, monospace;
+      font-size: 0.9em;
+      background: var(--code-bg);
+      padding: 0.15em 0.4em;
+      border-radius: 4px;
+    }
+    pre {
+      background: var(--code-bg);
+      padding: 12px;
+      border-radius: 8px;
+      overflow-x: auto;
+      margin: 0.8em 0;
+    }
+    pre code {
+      background: none;
+      padding: 0;
+      font-size: 0.88em;
+    }
+    blockquote {
+      border-left: 3px solid var(--accent);
+      padding-left: 12px;
+      color: var(--fg-secondary);
+      margin: 0.8em 0;
+    }
+    hr {
+      border: none;
+      border-top: 1px solid var(--hr);
+      margin: 1.5em 0;
+    }
+    img { max-width: 100%; height: auto; border-radius: 8px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 0.8em 0;
+    }
+    th, td {
+      border: 1px solid var(--hr);
+      padding: 8px 10px;
+      text-align: left;
+    }
+    th { font-weight: 600; }
+    strong { font-weight: 600; }
+    #update-info {
+      margin-top: 40px;
+      padding-top: 16px;
+      border-top: 1px solid var(--hr);
+      font-size: 0.85em;
+      color: var(--fg-secondary);
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div id="content"></div>
+  <footer id="update-info"></footer>
+  <script src="marked.min.js"></script>
+  <script src="purify.min.js"></script>
+  <script>
+    // 标记 JS 已加载
+    document.body.setAttribute('data-js-loaded', 'true');
+
+    // 检查 marked 和 DOMPurify 是否加载成功
+    var hasMarked = typeof marked !== 'undefined';
+    var hasPurify = typeof DOMPurify !== 'undefined';
+
+    if (hasMarked) {
+      marked.setOptions({ gfm: true, breaks: true });
+    }
+
+    window.renderContent = function(md, dateStr) {
+      var content = document.getElementById('content');
+      if (!content) return;
+
+      // 如果 marked 没加载，显示原始文本（简单换行处理）
+      if (!hasMarked) {
+        content.innerHTML = '<pre style="white-space: pre-wrap;">' + (md || '').replace(/</g, '&lt;') + '</pre>';
+        if (dateStr) {
+          document.getElementById('update-info').textContent = '最后更新: ' + dateStr;
+        }
+        return;
+      }
+
+      try {
+        var rawHtml = marked.parse(md || '');
+        if (hasPurify) {
+          rawHtml = DOMPurify.sanitize(rawHtml, { USE_PROFILES: { html: true } });
+        }
+        content.innerHTML = rawHtml;
+        if (dateStr) {
+          document.getElementById('update-info').textContent = '最后更新: ' + dateStr;
+        }
+      } catch (e) {
+        content.innerHTML = '<pre style="white-space: pre-wrap;">' + (md || '').replace(/</g, '&lt;') + '</pre>';
+      }
+    };
+  </script>
+</body>
+</html>

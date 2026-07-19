@@ -1,0 +1,29 @@
+# macOS
+.DS_Store
+
+# Xcode user state
+xcuserdata/
+*.xcuserstate
+DerivedData/
+.build/
+
+# Claude Code local configuration
+.claude/settings.local.json
+
+# Environment and local configuration
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Signing and private keys
+*.p12
+*.pfx
+*.mobileprovision
+*.cer
+*.key
+*.pem
+
+# Local database files (unless fixture)
+*.kdbx
+*.kdb

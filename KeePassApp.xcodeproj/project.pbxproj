@@ -86,7 +86,7 @@
 				};
 			};
 			buildConfigurationList = AFAF592C2FF10D11009E0225 /* Build configuration list for PBXProject "KeePassApp" */;
-			developmentRegion = en;
+			developmentRegion = zh_CN;
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,

@@ -80,7 +80,6 @@ nonisolated final class WebDAVService {
         request.setValue(depth, forHTTPHeaderField: "Depth")
         request.setValue("application/xml", forHTTPHeaderField: "Content-Type")
         request.httpBody = WebDAVPropfindParser.propfindBody.data(using: .utf8)
-        print("[WebDAV] PROPFIND \(depth) \(url.absoluteString)")
         let (data, response) = try await perform(request)
         guard response.statusCode == 207 || response.statusCode == 200 else {
             throw mapStatus(response.statusCode)
@@ -101,7 +100,6 @@ nonisolated final class WebDAVService {
 
     func download(config: WebDAVConfig, password: String) async throws -> (data: Data, etag: String?) {
         let url = try remoteFileURL(config: config)
-        print("[WebDAV] GET \(url.absoluteString)  (serverURL=\(config.serverURL.absoluteString), remoteFilename=\(config.remoteFilename))")
         let request = makeRequest(url: url, method: "GET", config: config, password: password)
         let (data, response) = try await perform(request)
         if response.statusCode == 404 { throw WebDAVError.notFound }
@@ -207,13 +205,10 @@ nonisolated final class WebDAVService {
     private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let response: URLResponse
-        let method = request.httpMethod ?? "GET"
-        print("[WebDAV] → \(method) \(request.url?.absoluteString ?? "?")")
         do {
             (data, response) = try await session.data(for: request)
         } catch {
             let err = error as NSError
-            print("[WebDAV] ✗ \(method) \(request.url?.absoluteString ?? "?") error=\(err)")
             if err.domain == NSURLErrorDomain && err.code == NSURLErrorCancelled {
                 throw WebDAVError.cancelled
             }
@@ -222,7 +217,6 @@ nonisolated final class WebDAVService {
         guard let http = response as? HTTPURLResponse else {
             throw WebDAVError.invalidResponse(0)
         }
-        print("[WebDAV] ← \(method) \(request.url?.absoluteString ?? "?") status=\(http.statusCode) bytes=\(data.count)")
         if http.statusCode == 401 { throw WebDAVError.unauthorized }
         return (data, http)
     }
