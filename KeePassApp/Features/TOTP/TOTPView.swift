@@ -155,35 +155,83 @@ struct AddTOTPView: View {
     let onAdd: (String, String) -> Void
 
     var body: some View {
+        #if os(macOS)
+        VStack(alignment: .leading, spacing: 20) {
+            Text("添加 TOTP")
+                .font(.title2)
+                .fontWeight(.semibold)
+
+            GroupBox("令牌信息") {
+                tokenFields
+                    .padding(.top, 6)
+            }
+
+            HStack {
+                Spacer()
+                Button("取消", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("添加", action: add)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(secret.isEmpty)
+            }
+        }
+        .padding(24)
+        .frame(width: 560)
+        #else
         NavigationStack {
             Form {
                 Section("令牌信息") {
-                    TextField("账号名称", text: $name)
-                    TextField("密钥 (Base32)", text: $secret)
-                        #if os(iOS)
-                        .autocapitalization(.none)
-                        #endif
+                    tokenFields
                 }
 
                 Section {
-                    Button("添加") {
-                        onAdd(name.isEmpty ? "未命名" : name, secret.uppercased())
-                        dismiss()
-                    }
-                    .disabled(secret.isEmpty)
+                    Button("添加", action: add)
+                        .disabled(secret.isEmpty)
+                        .frame(maxWidth: .infinity, alignment: .center)
                 }
             }
+            .formStyle(.grouped)
             .navigationTitle("添加 TOTP")
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
-                Button("取消") { dismiss() }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
             }
         }
-        #if os(macOS)
-        .frame(width: 400, height: 300)
         #endif
+    }
+
+    private var tokenFields: some View {
+        VStack(spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
+                Text("账号名称")
+                    .frame(width: 72, alignment: .trailing)
+                    .foregroundColor(.secondary)
+                TextField("", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: .infinity)
+            }
+            HStack(alignment: .center, spacing: 12) {
+                Text("密钥")
+                    .frame(width: 72, alignment: .trailing)
+                    .foregroundColor(.secondary)
+                TextField("Base32", text: $secret)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(maxWidth: .infinity)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    #endif
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func add() {
+        onAdd(name.isEmpty ? "未命名" : name, secret.uppercased())
+        dismiss()
     }
 }
 
