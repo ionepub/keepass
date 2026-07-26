@@ -129,7 +129,9 @@ extension KDBXManager {
     private func decryptKDBX(data: Data, password: String) async throws -> KPXDatabase {
         guard data.count >= 4 else { throw KDBXError.invalidFormat }
         var offset = 0
-        let hdrLen = UInt32(littleEndian: data.withUnsafeBytes { $0.load(fromByteOffset: offset, as: UInt32.self) })
+        let hdrLen = data.prefix(4).enumerated().reduce(UInt32(0)) { result, byte in
+            result | (UInt32(byte.element) << UInt32(byte.offset * 8))
+        }
         offset += 4
         guard offset + Int(hdrLen) <= data.count else { throw KDBXError.invalidFormat }
         let headerData = data[offset..<offset+Int(hdrLen)]
