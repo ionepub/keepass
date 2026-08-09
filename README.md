@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/screenshots/app-icon.png" alt="KeePassApp" width="96" />
+  <img src="docs/screenshots/app-icon.jpg" alt="KeePassApp" width="96" />
 </p>
 
 <h1 align="center">KeePassApp</h1>
